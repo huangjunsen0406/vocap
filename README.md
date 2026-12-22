@@ -124,7 +124,8 @@ _An always-on-top transparent floating vocabulary capsule for macOS, Windows, an
 | ---------------------- | ----------------------------------------------------------- |
 | `⌘⇧B` / `Ctrl+Shift+B` | 全局老板键：一键隐藏 / 显示浮窗                             |
 | `⌘⇧L` / `Ctrl+Shift+L` | 全局复位：回到屏幕右下角并恢复默认尺寸                      |
-| `⌘⇧E` / `Ctrl+Shift+E` | 全局剪贴板查词 / AI 语境精讲（可一键加入本地生词本）        |
+| `⌘⇧E` / `Ctrl+Shift+E` | 全局剪贴板查词 / AI 语境精讲（可一键加入本地 / 云端生词本） |
+| `⌘⌥W` / `Ctrl+Alt+W`   | 全局一键开启随身听并播放（支持在「设置 → 窗口外观」自定义） |
 | `⌘⌥Space` / `←` / `→`  | 随身听全局媒体热键（可选开启，Win/Linux 为 `Ctrl+Alt+...`） |
 | `⌘,` / `⌘Q`            | 打开设置 / 退出 Vocap（Win/Linux 为 `Ctrl+,` / `Ctrl+Q`）   |
 | `Space`                | 揭晓答案 / 朗读当前词 / 随身听播停                          |

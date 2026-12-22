@@ -56,6 +56,7 @@ import {
 import type { FsrsBookStats } from '@shared/fsrs'
 import { formatBytes } from '@renderer/utils/date'
 import { useWindowDrag } from '@renderer/composables/useWindowDrag'
+import { eventToGlobalAccelerator, formatGlobalAccelerator } from '@renderer/utils/keybindings'
 import SkinPicker from './SkinPicker.vue'
 import AiSettingsTab from './AiSettingsTab.vue'
 import TtsSettingsTab from './TtsSettingsTab.vue'
@@ -137,6 +138,46 @@ const isMac = computed(
 const isLinux = computed(
   () => typeof navigator !== 'undefined' && /linux/i.test(navigator.platform || navigator.userAgent)
 )
+
+const DEFAULT_WALKMAN_SHORTCUT = 'CommandOrControl+Alt+W'
+const recordingWalkmanKey = ref(false)
+const walkmanShortcutLabel = computed(() =>
+  formatGlobalAccelerator(props.settings.walkmanShortcut || DEFAULT_WALKMAN_SHORTCUT, isMac.value)
+)
+
+function stopWalkmanKeyRecord(): void {
+  recordingWalkmanKey.value = false
+  window.removeEventListener('keydown', onWalkmanShortcutRecord, true)
+}
+
+function onWalkmanShortcutRecord(ev: KeyboardEvent): void {
+  if (!recordingWalkmanKey.value) return
+  ev.preventDefault()
+  ev.stopPropagation()
+  ev.stopImmediatePropagation()
+  if (ev.key === 'Escape') {
+    stopWalkmanKeyRecord()
+    return
+  }
+  const accel = eventToGlobalAccelerator(ev)
+  if (!accel) return
+  stopWalkmanKeyRecord()
+  emit('saveSettings', { walkmanShortcut: accel, enableWalkmanShortcut: true })
+}
+
+function toggleWalkmanKeyRecord(): void {
+  if (recordingWalkmanKey.value) {
+    stopWalkmanKeyRecord()
+    return
+  }
+  recordingWalkmanKey.value = true
+  window.addEventListener('keydown', onWalkmanShortcutRecord, true)
+}
+
+function resetWalkmanShortcut(): void {
+  stopWalkmanKeyRecord()
+  emit('saveSettings', { walkmanShortcut: DEFAULT_WALKMAN_SHORTCUT, enableWalkmanShortcut: true })
+}
 
 const prefItems: Array<{ key: keyof StudyPreferences; label: string; desc: string }> = [
   { key: 'auto_pronounce', label: '学习时自动发音', desc: '切词时自动朗读单词发音' },
@@ -369,6 +410,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (countdownTimer) clearInterval(countdownTimer)
+  stopWalkmanKeyRecord()
   unsubUpdateStatus?.()
 })
 </script>
@@ -933,11 +975,68 @@ onUnmounted(() => {
               </div>
             </div>
 
+            <div class="space-y-2 px-3 py-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <div>
+                  <div class="text-xs font-medium text-foreground">随身听快速开启快捷键</div>
+                  <div class="text-[10.5px] text-muted-foreground">
+                    全局一键唤起随身听并开始播放（点击右侧热键可自定义组合键）
+                  </div>
+                </div>
+                <Switch
+                  data-act="toggle-walkman-launch-shortcut"
+                  :model-value="settings.enableWalkmanShortcut !== false"
+                  @update:model-value="(v) => emit('saveSettings', { enableWalkmanShortcut: !!v })"
+                />
+              </div>
+              <div
+                v-if="settings.enableWalkmanShortcut !== false"
+                class="flex items-center justify-between gap-2 pt-0.5"
+              >
+                <span class="text-[10.5px] text-muted-foreground">
+                  {{
+                    recordingWalkmanKey
+                      ? '请按下组合键（需含 ⌘/Ctrl 或 ⌥/Alt，Esc 取消）…'
+                      : '当前快捷键'
+                  }}
+                </span>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-act="record-walkman-shortcut"
+                    class="rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors cursor-pointer"
+                    :class="
+                      recordingWalkmanKey
+                        ? 'border-primary bg-primary/15 text-primary animate-pulse'
+                        : 'border-contrast/15 bg-surface text-foreground hover:border-primary/45'
+                    "
+                    @click="toggleWalkmanKeyRecord"
+                  >
+                    {{ recordingWalkmanKey ? '等待按键…' : walkmanShortcutLabel }}
+                  </button>
+                  <button
+                    v-if="
+                      (settings.walkmanShortcut || DEFAULT_WALKMAN_SHORTCUT) !==
+                      DEFAULT_WALKMAN_SHORTCUT
+                    "
+                    type="button"
+                    class="text-[10.5px] text-muted-foreground hover:text-foreground cursor-pointer"
+                    title="恢复默认快捷键"
+                    @click="resetWalkmanShortcut"
+                  >
+                    重置
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <div class="flex items-center justify-between px-3 py-2.5">
               <div>
                 <div class="text-xs font-medium text-foreground">随身听全局媒体热键</div>
                 <div class="text-[10.5px] text-muted-foreground">
-                  切不出窗口时用 {{ isMac ? '⌘⌥Space / ← / →' : 'Ctrl+Alt+Space / ← / →' }} 控播切词
+                  切不出窗口时用
+                  {{ isMac ? '⌘⌥Space / ← / →' : 'Ctrl+Alt+Space / ← / →' }} 控播切词（未开启时按
+                  {{ isMac ? '⌘⌥Space' : 'Ctrl+Alt+Space' }} 可原地开播）
                 </div>
               </div>
               <Switch
@@ -995,6 +1094,20 @@ onUnmounted(() => {
               <Switch
                 :model-value="settings.autoPronounce"
                 @update:model-value="(v) => emit('saveSettings', { autoPronounce: !!v })"
+              />
+            </div>
+
+            <div class="flex items-center justify-between px-3 py-2.5">
+              <div>
+                <div class="text-xs font-medium text-foreground">展开学习卡自动发音</div>
+                <div class="text-[10.5px] text-muted-foreground">
+                  点击悬浮胶囊展开学习卡时自动朗读当前单词
+                </div>
+              </div>
+              <Switch
+                data-act="toggle-auto-pronounce-expand"
+                :model-value="!!settings.autoPronounceOnExpand"
+                @update:model-value="(v) => emit('saveSettings', { autoPronounceOnExpand: !!v })"
               />
             </div>
 
@@ -1123,6 +1236,16 @@ onUnmounted(() => {
               <Badge variant="outline" class="font-mono">{{
                 isMac ? '⌘⇧E' : 'Ctrl+Shift+E'
               }}</Badge>
+            </div>
+            <div
+              v-if="settings.enableWalkmanShortcut !== false"
+              class="flex items-center justify-between px-3 py-2.5"
+            >
+              <span class="flex items-center gap-1.5 text-muted-foreground">
+                <Keyboard class="h-3.5 w-3.5 text-primary" />
+                快速开启随身听
+              </span>
+              <Badge variant="outline" class="font-mono">{{ walkmanShortcutLabel }}</Badge>
             </div>
             <div class="flex items-center justify-between px-3 py-2.5">
               <span class="text-muted-foreground">

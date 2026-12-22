@@ -1333,6 +1333,14 @@ export function useLexisApp() {
       tab.value = tab.value === 'ex' ? 'senses' : 'ex'
       return
     }
+    if (action === 'openWalkman') {
+      ev.preventDefault()
+      openWalkman({})
+      if (!walkman.isPlaying.value && walkman.playlist.value.length > 0) {
+        walkman.startPlayback()
+      }
+      return
+    }
     if (action === 'prevTab' || action === 'nextTab') {
       ev.preventDefault()
       if (mode.value === 'recall' && !revealed.value) {
@@ -1377,6 +1385,7 @@ export function useLexisApp() {
       applyWordPatches(patches)
     })
     offCollapsed = window.api.onCollapsed((v) => {
+      const wasCollapsed = collapsed.value
       collapsed.value = v
       if (v) {
         activeDrawer.value = 'none'
@@ -1387,15 +1396,57 @@ export function useLexisApp() {
         // Expanding from the Walkman floating capsule returns directly to Walkman without interrupting audio or reopening settings
         walkmanLaunch.value = { ...walkmanLaunch.value, openSettings: false }
         activeDrawer.value = 'walkman'
+      } else if (wasCollapsed && state.value?.settings.autoPronounceOnExpand) {
+        // Defer one tick so global shortcuts (e.g. Walkman / AI Lookup / Settings) that expand
+        // the window and immediately switch drawers do not trigger a phantom card pronunciation.
+        const targetId = currentWord.value?.id
+        setTimeout(() => {
+          if (
+            !collapsed.value &&
+            activeDrawer.value === 'none' &&
+            !walkman.active.value &&
+            !walkman.isPlaying.value &&
+            state.value?.settings.autoPronounceOnExpand &&
+            currentWord.value &&
+            currentWord.value.id === targetId
+          ) {
+            void audio.playWord(currentWord.value, state.value.settings.accent)
+          }
+        }, 60)
       }
     })
     offPause = window.api.onPause((p) => {
       paused.value = p
     })
     offWalkmanCmd = window.api.onWalkmanCmd((cmd) => {
-      if (cmd === 'toggle') walkman.togglePlay()
-      else if (cmd === 'next') walkman.step(1)
-      else if (cmd === 'prev') walkman.step(-1)
+      if (cmd === 'open') {
+        if (!walkman.active.value) {
+          openWalkman({})
+          if (!walkman.isPlaying.value && walkman.playlist.value.length > 0) {
+            walkman.startPlayback()
+          }
+        } else if (activeDrawer.value !== 'walkman') {
+          walkmanLaunch.value = { ...walkmanLaunch.value, openSettings: false }
+          openDrawer('walkman', false)
+        } else {
+          walkman.togglePlay()
+        }
+        return
+      }
+      if (cmd === 'toggle') {
+        if (!walkman.active.value) {
+          walkman.configureSession({})
+          if (walkman.playlist.value.length > 0) {
+            walkman.startPlayback()
+          }
+        } else {
+          walkman.togglePlay()
+        }
+      } else if (cmd === 'next') {
+        walkman.step(1)
+      } else if (cmd === 'prev') {
+        walkman.step(-1)
+      }
     })
     offOpenSettings = window.api.onOpenSettings(() => {
       openSettingsTab('account', false)
