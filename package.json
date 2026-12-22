@@ -1,6 +1,6 @@
 {
   "name": "vocap",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "description": "Vocap — 桌面悬浮胶囊背单词客户端 · 多词书与学习同步 (Electron + Vue 3 + TypeScript)",
   "main": "./out/main/index.js",
   "author": "huangjunsen0406",

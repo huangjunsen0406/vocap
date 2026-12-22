@@ -93,7 +93,8 @@ export const DEFAULT_KEYBINDINGS: Settings['keybindings'] = {
   fav: 'S',
   toggleExamples: '',
   prevTab: '',
-  nextTab: ''
+  nextTab: '',
+  openWalkman: ''
 }
 
 export const DEFAULT_LOCAL_SYNC: Settings['localSync'] = {
@@ -123,6 +124,8 @@ export const DEFAULT_SETTINGS: Settings = {
   walkmanLyricsBar: true,
   reviewPulseMinutes: 0,
   walkmanGlobalHotkeys: false,
+  enableWalkmanShortcut: true,
+  walkmanShortcut: 'CommandOrControl+Alt+W',
   checkUpdates: true,
   skippedUpdateVersion: '',
   localSync: { ...DEFAULT_LOCAL_SYNC },
@@ -145,6 +148,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showInDock: true,
   showExampleImage: false,
   autoPronounce: false,
+  autoPronounceOnExpand: false,
   cloudWriteSync: true,
   walkman: { ...DEFAULT_WALKMAN },
   dictation: { ...DEFAULT_DICTATION },

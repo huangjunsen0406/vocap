@@ -221,8 +221,8 @@ const api: LexisApi = {
     subscribe<WordMetaPatch[]>('words-updated', fn),
   onCollapsed: (fn: (collapsed: boolean) => void) => subscribe<boolean>('collapsed', fn),
   onPause: (fn: (paused: boolean) => void) => subscribe<boolean>('pause', fn),
-  onWalkmanCmd: (fn: (cmd: 'toggle' | 'next' | 'prev') => void) =>
-    subscribe<'toggle' | 'next' | 'prev'>('walkman-cmd', fn),
+  onWalkmanCmd: (fn: (cmd: 'open' | 'toggle' | 'next' | 'prev') => void) =>
+    subscribe<'open' | 'toggle' | 'next' | 'prev'>('walkman-cmd', fn),
   onOpenSettings: (fn: () => void) => subscribe<void>('open-settings', fn),
   onSelectSkin: (fn) => subscribe<Settings['skin']>('select-skin', fn),
   onPatchSettings: (fn) => subscribe<Partial<Settings>>('patch-settings', fn),

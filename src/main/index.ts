@@ -151,6 +151,7 @@ let dragSession: {
 } | null = null
 let registeredBossKey: string | null = null
 let registeredAiLookupKey: string | null = null
+let registeredWalkmanLaunchKey: string | null = null
 let registeredWalkmanHotkeys: string[] = []
 let animTimer: NodeJS.Timeout | null = null
 let customAnchor: { left: number; right: number; bottom: number; align: 'left' | 'right' } | null =
@@ -588,6 +589,36 @@ function registerAiLookupShortcut(): void {
   }
 }
 
+function registerWalkmanLaunchShortcut(): void {
+  if (registeredWalkmanLaunchKey) {
+    try {
+      globalShortcut.unregister(registeredWalkmanLaunchKey)
+    } catch {
+      // ignore
+    }
+    registeredWalkmanLaunchKey = null
+  }
+  if (store.settings.enableWalkmanShortcut === false) return
+  const key = (
+    store.settings.walkmanShortcut ||
+    DEFAULT_SETTINGS.walkmanShortcut ||
+    'CommandOrControl+Alt+W'
+  ).trim()
+  if (!key) return
+  try {
+    if (
+      globalShortcut.register(key, () => {
+        showAndFocusApp(true)
+        send('walkman-cmd', 'open')
+      })
+    ) {
+      registeredWalkmanLaunchKey = key
+    }
+  } catch (err) {
+    console.warn('[shortcut] failed registering walkmanShortcut:', key, err)
+  }
+}
+
 function registerWalkmanGlobalHotkeys(): void {
   for (const key of registeredWalkmanHotkeys) {
     try {
@@ -633,6 +664,7 @@ function applySideEffects(syncLoginItem = false): void {
   }
   registerBossShortcut()
   registerAiLookupShortcut()
+  registerWalkmanLaunchShortcut()
   registerWalkmanGlobalHotkeys()
   if (collapsed) {
     setIgnoreMouse(!!store.settings.passThrough)

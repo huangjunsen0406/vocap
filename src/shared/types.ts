@@ -340,6 +340,7 @@ export type StudyKeyAction =
   | 'toggleExamples'
   | 'prevTab'
   | 'nextTab'
+  | 'openWalkman'
 
 export interface StudyKeybindings {
   preset: StudyKeyPreset
@@ -354,6 +355,7 @@ export interface StudyKeybindings {
   toggleExamples: string
   prevTab: string
   nextTab: string
+  openWalkman: string
 }
 
 export type DataSourceMode = 'cloud' | 'local'
@@ -506,6 +508,8 @@ export interface Settings {
   walkmanLyricsBar?: boolean
   reviewPulseMinutes?: number
   walkmanGlobalHotkeys: boolean
+  enableWalkmanShortcut?: boolean
+  walkmanShortcut?: string
   checkUpdates: boolean
   skippedUpdateVersion?: string
   localSync: LocalSyncConfig
@@ -528,6 +532,7 @@ export interface Settings {
   showInDock: boolean
   showExampleImage: boolean
   autoPronounce: boolean
+  autoPronounceOnExpand?: boolean
   cloudWriteSync: boolean
   walkman: WalkmanConfig
   dictation: DictationConfig
@@ -1011,7 +1016,7 @@ export interface LexisApi {
   onWordsUpdated: (fn: (patches: WordMetaPatch[]) => void) => () => void
   onCollapsed: (fn: (collapsed: boolean) => void) => () => void
   onPause: (fn: (paused: boolean) => void) => () => void
-  onWalkmanCmd: (fn: (cmd: 'toggle' | 'next' | 'prev') => void) => () => void
+  onWalkmanCmd: (fn: (cmd: 'open' | 'toggle' | 'next' | 'prev') => void) => () => void
   onOpenSettings: (fn: () => void) => () => void
   onSelectSkin: (fn: (skin: Skin) => void) => () => void
   onPatchSettings: (fn: (partial: Partial<Settings>) => void) => () => void

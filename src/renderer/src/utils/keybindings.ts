@@ -19,7 +19,8 @@ export const STUDY_KEY_PRESETS: Record<
       fav: 'S',
       toggleExamples: '',
       prevTab: '',
-      nextTab: ''
+      nextTab: '',
+      openWalkman: ''
     }
   },
   mobile: {
@@ -37,7 +38,8 @@ export const STUDY_KEY_PRESETS: Record<
       fav: 'C',
       toggleExamples: 'S',
       prevTab: 'J',
-      nextTab: 'K'
+      nextTab: 'K',
+      openWalkman: ''
     }
   }
 }
@@ -57,7 +59,8 @@ export const STUDY_KEY_ACTIONS: Array<{
   { action: 'fav', label: '收藏 / 取消收藏', hint: '切换星标收藏' },
   { action: 'toggleExamples', label: '打开 / 关闭例句', hint: '在「例句」与「释义」Tab 间切换' },
   { action: 'prevTab', label: '向左切换详情卡', hint: '释义 / 例句 / 词组 / 易混 / AI 精讲' },
-  { action: 'nextTab', label: '向右切换详情卡', hint: '释义 / 例句 / 词组 / 易混 / AI 精讲' }
+  { action: 'nextTab', label: '向右切换详情卡', hint: '释义 / 例句 / 词组 / 易混 / AI 精讲' },
+  { action: 'openWalkman', label: '开启随身听', hint: '在学习卡内一键切入随身听并开始播放' }
 ]
 
 const IGNORED_CODES = new Set([
@@ -127,7 +130,8 @@ export function matchActionForToken(token: string, kb: StudyKeybindings): StudyK
     'fav',
     'toggleExamples',
     'prevTab',
-    'nextTab'
+    'nextTab',
+    'openWalkman'
   ]
   for (const act of actions) {
     if (kb[act] && kb[act] === token) return act
@@ -186,4 +190,69 @@ export function formatKeyLabel(token: string, isMac = false, compact = false): s
   }
   const table = compact ? mapCompact : mapFull
   return `${altPrefix}${table[base] || base}`
+}
+
+/**
+ * Converts a DOM KeyboardEvent (requiring at least one modifier key) into an Electron globalShortcut accelerator.
+ */
+export function eventToGlobalAccelerator(ev: KeyboardEvent): string | null {
+  if (IGNORED_CODES.has(ev.code)) return null
+  const hasPrimary = ev.metaKey || ev.ctrlKey
+  const hasAlt = ev.altKey
+  const hasShift = ev.shiftKey
+  if (!hasPrimary && !hasAlt) return null
+
+  let key: string | null = null
+  if (ev.code === 'Space') key = 'Space'
+  else if (/^Key[A-Z]$/.test(ev.code)) key = ev.code.slice(3)
+  else if (/^Digit[0-9]$/.test(ev.code)) key = ev.code.slice(5)
+  else if (/^F([1-9]|1[0-2])$/.test(ev.code)) key = ev.code
+  else if (ev.code === 'ArrowLeft') key = 'Left'
+  else if (ev.code === 'ArrowRight') key = 'Right'
+  else if (ev.code === 'ArrowUp') key = 'Up'
+  else if (ev.code === 'ArrowDown') key = 'Down'
+  else if (ev.code === 'Minus') key = '-'
+  else if (ev.code === 'Equal') key = '='
+  else if (ev.code === 'BracketLeft') key = '['
+  else if (ev.code === 'BracketRight') key = ']'
+  else if (ev.code === 'Backquote') key = '`'
+  if (!key) return null
+
+  const parts: string[] = []
+  if (hasPrimary) parts.push('CommandOrControl')
+  if (hasAlt) parts.push('Alt')
+  if (hasShift) parts.push('Shift')
+  parts.push(key)
+  return parts.join('+')
+}
+
+export function formatGlobalAccelerator(accel: string | undefined, isMac = false): string {
+  const raw = (accel || '').trim()
+  if (!raw) return '未设置'
+  const parts = raw.split('+').filter(Boolean)
+  if (isMac) {
+    return parts
+      .map((p) => {
+        if (p === 'CommandOrControl' || p === 'Command' || p === 'Cmd' || p === 'Meta') return '⌘'
+        if (p === 'Control' || p === 'Ctrl') return '⌃'
+        if (p === 'Alt' || p === 'Option') return '⌥'
+        if (p === 'Shift') return '⇧'
+        if (p === 'Left') return '←'
+        if (p === 'Right') return '→'
+        if (p === 'Up') return '↑'
+        if (p === 'Down') return '↓'
+        return p
+      })
+      .join('')
+  }
+  return parts
+    .map((p) => {
+      if (p === 'CommandOrControl') return 'Ctrl'
+      if (p === 'Left') return '←'
+      if (p === 'Right') return '→'
+      if (p === 'Up') return '↑'
+      if (p === 'Down') return '↓'
+      return p
+    })
+    .join('+')
 }
