@@ -1,10 +1,11 @@
 // Multi-provider BYOK TTS service (OpenAI-compatible / GPT-SoVITS api_v2 / Custom HTTP / Free Edge-TTS fallback)
-import { app, safeStorage } from 'electron'
+import { app } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { MsEdgeTTS, OUTPUT_FORMAT, ProsodyOptions } from 'msedge-tts'
 import type { TtsConfig, TtsLang, TtsPublicStatus, TtsSpeakResult } from '@shared/types'
+import { deleteSecret, readSecretString, writeSecretString } from './secretStorage'
 
 const MAX_CACHE_BYTES = 150 * 1024 * 1024 // 150 MB
 const PRUNE_TARGET_BYTES = 120 * 1024 * 1024 // prune down to 120 MB
@@ -78,11 +79,13 @@ function normalizeOpenAiSpeechEndpoint(baseUrl: string): string {
 function parseHeaders(raw: string, vars: Record<string, string>): Record<string, string> {
   const trimmed = raw.trim()
   if (!trimmed) return {}
-  const interpolate = (s: string): string =>
+  const interpolateRaw = (s: string): string =>
     s.replace(/\{\{(\w+)\}\}/g, (_m, k: string) => vars[k] ?? '')
+  const interpolateJson = (s: string): string =>
+    s.replace(/\{\{(\w+)\}\}/g, (_m, k: string) => escapeJsonStringInner(vars[k] ?? ''))
 
   try {
-    const parsed = JSON.parse(interpolate(trimmed)) as Record<string, unknown>
+    const parsed = JSON.parse(interpolateJson(trimmed)) as Record<string, unknown>
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const out: Record<string, string> = {}
       for (const [k, v] of Object.entries(parsed)) {
@@ -101,7 +104,7 @@ function parseHeaders(raw: string, vars: Record<string, string>): Record<string,
     const idx = line.indexOf(':')
     if (idx <= 0) continue
     const k = line.slice(0, idx).trim()
-    const v = interpolate(line.slice(idx + 1).trim())
+    const v = interpolateRaw(line.slice(idx + 1).trim())
     if (k && v) out[k] = v
   }
   return out
@@ -144,17 +147,11 @@ function extractAudioFromJson(json: unknown): { base64?: string; url?: string } 
 export class VocapTtsService {
   private cachedApiKey: string | null = null
   private inFlight = new Map<string, Promise<TtsSpeakResult>>()
+  private writesSincePrune = 0
+  private lastPruneAt = 0
 
   private cacheDir(): string {
     return path.join(app.getPath('userData'), 'cache', 'tts')
-  }
-
-  private secretEncPath(): string {
-    return path.join(app.getPath('userData'), 'tts-secret.enc')
-  }
-
-  private secretPlainPath(): string {
-    return path.join(app.getPath('userData'), 'tts-secret.json')
   }
 
   private ensureCacheDir(): void {
@@ -163,36 +160,16 @@ export class VocapTtsService {
 
   getApiKey(): string {
     if (this.cachedApiKey !== null) return this.cachedApiKey
-    const encPath = this.secretEncPath()
-    const plainPath = this.secretPlainPath()
-
-    if (fs.existsSync(encPath)) {
+    const raw = readSecretString('tts')
+    if (raw) {
       try {
-        if (safeStorage.isEncryptionAvailable()) {
-          const raw = safeStorage.decryptString(fs.readFileSync(encPath))
-          const parsed = JSON.parse(raw) as { apiKey?: string }
-          this.cachedApiKey = String(parsed.apiKey || '').trim()
-          return this.cachedApiKey
-        }
+        const parsed = JSON.parse(raw) as { apiKey?: string }
+        this.cachedApiKey = String(parsed.apiKey || '').trim()
+        return this.cachedApiKey
       } catch {
-        // fall through
+        // ignore malformed payload
       }
     }
-
-    if (fs.existsSync(plainPath)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(plainPath, 'utf8')) as { apiKey?: string }
-        const key = String(parsed.apiKey || '').trim()
-        this.cachedApiKey = key
-        if (key && safeStorage.isEncryptionAvailable()) {
-          this.setApiKey(key)
-        }
-        return key
-      } catch {
-        // ignore
-      }
-    }
-
     this.cachedApiKey = ''
     return ''
   }
@@ -200,53 +177,14 @@ export class VocapTtsService {
   setApiKey(apiKey: string): TtsPublicStatus {
     const clean = String(apiKey || '').trim()
     this.cachedApiKey = clean
-    const encPath = this.secretEncPath()
-    const plainPath = this.secretPlainPath()
-
     if (!clean) {
-      for (const p of [encPath, plainPath]) {
-        try {
-          if (fs.existsSync(p)) fs.unlinkSync(p)
-        } catch {
-          // ignore
-        }
-      }
+      deleteSecret('tts')
       return this.getPublicStatus()
     }
-
-    const payload = JSON.stringify({ apiKey: clean })
     try {
-      if (safeStorage.isEncryptionAvailable()) {
-        fs.mkdirSync(path.dirname(encPath), { recursive: true })
-        fs.writeFileSync(encPath, safeStorage.encryptString(payload), { mode: 0o600 })
-        if (process.platform !== 'win32') {
-          try {
-            fs.chmodSync(encPath, 0o600)
-          } catch {
-            // ignore
-          }
-        }
-        if (fs.existsSync(plainPath)) {
-          try {
-            fs.unlinkSync(plainPath)
-          } catch {
-            // ignore
-          }
-        }
-        return this.getPublicStatus()
-      }
-    } catch {
-      // fall back to 0600 json
-    }
-
-    fs.mkdirSync(path.dirname(plainPath), { recursive: true })
-    fs.writeFileSync(plainPath, payload, { encoding: 'utf8', mode: 0o600 })
-    if (process.platform !== 'win32') {
-      try {
-        fs.chmodSync(plainPath, 0o600)
-      } catch {
-        // ignore
-      }
+      writeSecretString('tts', JSON.stringify({ apiKey: clean }))
+    } catch (err) {
+      console.error('[ttsService] failed writing apiKey:', err)
     }
     return this.getPublicStatus()
   }
@@ -320,30 +258,42 @@ export class VocapTtsService {
     try {
       this.ensureCacheDir()
       fs.writeFileSync(path.join(this.cacheDir(), `${hash}${ext}`), buf)
-      this.pruneCacheIfNeeded()
+      this.writesSincePrune += 1
+      const now = Date.now()
+      if (this.writesSincePrune >= 20 || now - this.lastPruneAt >= 5 * 60_000) {
+        this.writesSincePrune = 0
+        this.lastPruneAt = now
+        void this.pruneCacheIfNeeded()
+      }
     } catch {
       // non-fatal cache write failure
     }
   }
 
-  private pruneCacheIfNeeded(): void {
+  private async pruneCacheIfNeeded(): Promise<void> {
     try {
       const dir = this.cacheDir()
-      const files = fs
-        .readdirSync(dir)
-        .map((name) => {
-          const p = path.join(dir, name)
-          const st = fs.statSync(p)
-          return { p, size: st.size, mtime: st.mtimeMs }
-        })
-        .sort((a, b) => a.mtime - b.mtime)
-
-      let total = files.reduce((acc, f) => acc + f.size, 0)
+      const names = await fs.promises.readdir(dir)
+      const files: Array<{ p: string; size: number; mtime: number }> = []
+      let total = 0
+      for (const name of names) {
+        const p = path.join(dir, name)
+        try {
+          const st = await fs.promises.stat(p)
+          if (st.isFile()) {
+            files.push({ p, size: st.size, mtime: st.mtimeMs })
+            total += st.size
+          }
+        } catch {
+          // ignore
+        }
+      }
       if (total <= MAX_CACHE_BYTES) return
+      files.sort((a, b) => a.mtime - b.mtime)
       for (const f of files) {
         if (total <= PRUNE_TARGET_BYTES) break
         try {
-          fs.unlinkSync(f.p)
+          await fs.promises.unlink(f.p)
           total -= f.size
         } catch {
           // ignore
@@ -419,7 +369,7 @@ export class VocapTtsService {
     const timeoutMs = 15_000
     let timer: ReturnType<typeof setTimeout> | null = null
     try {
-      const work = async (): Promise<{ buf: Buffer; mime: string; ext: string }> => {
+      const workPromise = (async (): Promise<{ buf: Buffer; mime: string; ext: string }> => {
         await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3)
         const prosody = new ProsodyOptions()
         prosody.rate = rateToEdgeProsody(rate)
@@ -433,9 +383,11 @@ export class VocapTtsService {
           throw new Error('Edge-TTS 返回音频为空')
         }
         return { buf, mime: 'audio/mpeg', ext: '.mp3' }
-      }
+      })()
+      // Attach no-op rejection handler so closing the socket on timeout never triggers UnhandledPromiseRejection
+      workPromise.catch(() => {})
       return await Promise.race([
-        work(),
+        workPromise,
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(() => reject(new Error('Edge-TTS 合成超时')), timeoutMs)
         })

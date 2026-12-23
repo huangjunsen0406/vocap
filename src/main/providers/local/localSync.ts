@@ -1,61 +1,25 @@
 // Cross-device local sync engine supporting WebDAV (Jianguoyun / Alist / Nextcloud) and Sync Folders (iCloud / OneDrive / Dropbox).
-import { app, safeStorage } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { LocalSyncConfig, LocalSyncResult, LocalSyncStatus } from '@shared/types'
+import { deleteSecret, readSecretString, writeSecretString } from '../../secretStorage'
 
-const SECRET_FILENAME = 'webdav-secret.enc'
 const DEFAULT_SYNC_FILE = 'vocap-sync.json'
 
 export class LocalSyncService {
-  private secretPath(): string {
-    return path.join(app.getPath('userData'), SECRET_FILENAME)
-  }
+  private syncInFlight: Promise<LocalSyncResult> | null = null
 
   getPassword(): string {
-    const p = this.secretPath()
-    if (!fs.existsSync(p)) return ''
-    try {
-      const raw = fs.readFileSync(p)
-      if (safeStorage.isEncryptionAvailable()) {
-        try {
-          return safeStorage.decryptString(raw).trim()
-        } catch {
-          // fallback if plain text
-        }
-      }
-      const text = raw.toString('utf8').trim()
-      return text.startsWith('PLAIN:') ? text.slice(6).trim() : text
-    } catch {
-      return ''
-    }
+    return (readSecretString('webdav') || '').trim()
   }
 
   setPassword(password: string): LocalSyncStatus {
-    const p = this.secretPath()
     const clean = password.trim()
     if (!clean) {
-      try {
-        if (fs.existsSync(p)) fs.unlinkSync(p)
-      } catch {
-        // ignore
-      }
+      deleteSecret('webdav')
       return this.getStatus()
     }
-    fs.mkdirSync(path.dirname(p), { recursive: true })
-    if (safeStorage.isEncryptionAvailable()) {
-      const enc = safeStorage.encryptString(clean)
-      fs.writeFileSync(p, enc, { mode: 0o600 })
-    } else {
-      fs.writeFileSync(p, `PLAIN:${clean}`, { encoding: 'utf8', mode: 0o600 })
-    }
-    if (process.platform !== 'win32') {
-      try {
-        fs.chmodSync(p, 0o600)
-      } catch {
-        // ignore
-      }
-    }
+    writeSecretString('webdav', clean)
     return this.getStatus()
   }
 
@@ -144,13 +108,24 @@ export class LocalSyncService {
     },
     exportLocal: () => Record<string, unknown>
   ): Promise<LocalSyncResult> {
-    if (cfg.mode === 'folder') {
-      return this.syncWithFolder(cfg, mergeRemote, exportLocal)
+    if (this.syncInFlight) return this.syncInFlight
+    const task = (async (): Promise<LocalSyncResult> => {
+      if (cfg.mode === 'folder') {
+        return this.syncWithFolder(cfg, mergeRemote, exportLocal)
+      }
+      if (cfg.mode === 'webdav') {
+        return this.syncWithWebdav(cfg, mergeRemote, exportLocal)
+      }
+      return { ok: false, error: '请先选择 WebDAV 或本地同步文件夹模式' }
+    })()
+    this.syncInFlight = task
+    try {
+      return await task
+    } finally {
+      if (this.syncInFlight === task) {
+        this.syncInFlight = null
+      }
     }
-    if (cfg.mode === 'webdav') {
-      return this.syncWithWebdav(cfg, mergeRemote, exportLocal)
-    }
-    return { ok: false, error: '请先选择 WebDAV 或本地同步文件夹模式' }
   }
 
   private async syncWithFolder(
@@ -178,7 +153,7 @@ export class LocalSyncService {
       }
 
       const fresh = exportLocal()
-      const tmp = `${target}.tmp`
+      const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
       fs.writeFileSync(tmp, `${JSON.stringify(fresh, null, 2)}\n`, 'utf8')
       fs.renameSync(tmp, target)
       const now = Date.now()

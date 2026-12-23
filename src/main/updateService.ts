@@ -27,6 +27,7 @@ let initialized = false
 let checking = false
 let downloading = false
 let downloaded = false
+let downloadedVersion: string | null = null
 let canAutoUpdate = false
 let usingAcceleratorFeed = false
 let lastDownloadedFile: string | null = null
@@ -99,6 +100,11 @@ function mapUpdaterError(error: unknown): string {
   }
   if (/Code signature|未能满足指定的代码要求|签名指示这些资源必须存在/i.test(msg)) {
     return '系统签名校验拦截了更新，请点击「Release 页」下载覆盖安装'
+  }
+  if (/EROFS|EACCES|EPERM|只读隔离目录|无写入权限/i.test(msg)) {
+    return msg.includes('更新') || msg.includes('安装')
+      ? msg
+      : '当前应用目录无写入权限（请先将 Vocap 拖入「应用程序」目录），或点击「Release 页」手动覆盖安装'
   }
   return `更新失败：${msg}`
 }
@@ -281,6 +287,11 @@ export function initUpdateService(opts: {
 
     autoUpdater.on('update-available', (info) => {
       const ver = String(info.version || '').replace(/^v/i, '')
+      if (downloaded && downloadedVersion && ver && downloadedVersion !== ver) {
+        downloaded = false
+        downloadedVersion = null
+        lastDownloadedFile = null
+      }
       canAutoUpdate = true
       memInfo = {
         currentVersion: app.getVersion(),
@@ -323,6 +334,8 @@ export function initUpdateService(opts: {
     autoUpdater.on('update-downloaded', (info) => {
       downloading = false
       downloaded = true
+      downloadedVersion =
+        String(info.version || memInfo?.latestVersion || '').replace(/^v/i, '') || null
       downloadProgress = null
       lastError = null
       if (typeof info.downloadedFile === 'string') {
@@ -479,10 +492,31 @@ export async function downloadAppUpdate(): Promise<{ ok: boolean; error?: string
   lastError = null
   downloadProgress = { percent: 0, bytesPerSecond: 0, transferred: 0, total: 0 }
   emitStatus()
+  const triedAccel = usingAcceleratorFeed
   try {
     await autoUpdater.downloadUpdate()
     return { ok: true }
   } catch (err) {
+    // If download failed via a mirror feed, refresh updateInfoAndProvider against direct GitHub and retry once
+    if (triedAccel) {
+      probeCache = { time: 0, prefix: null }
+      setDirectGithubFeed()
+      downloading = true
+      lastError = null
+      downloadProgress = { percent: 0, bytesPerSecond: 0, transferred: 0, total: 0 }
+      emitStatus()
+      try {
+        await autoUpdater.checkForUpdates()
+        await autoUpdater.downloadUpdate()
+        return { ok: true }
+      } catch (directErr) {
+        downloading = false
+        downloadProgress = null
+        lastError = mapUpdaterError(directErr)
+        emitStatus()
+        return { ok: false, error: lastError }
+      }
+    }
     downloading = false
     downloadProgress = null
     lastError = mapUpdaterError(err)

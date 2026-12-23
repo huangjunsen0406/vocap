@@ -1,4 +1,4 @@
-import { app, safeStorage } from 'electron'
+import { app } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -10,6 +10,7 @@ import type {
   AiWordNote
 } from '@shared/types'
 import { parseStoryOutput } from './aiPrompts'
+import { deleteSecret, readSecretString, writeSecretString } from './secretStorage'
 
 const MAX_STORIES = 30
 const MAX_NOTEBOOK = 500
@@ -39,14 +40,6 @@ export class VocapAiStore {
     return path.join(this.rootDir(), 'word-notes')
   }
 
-  private secretEncPath(): string {
-    return path.join(app.getPath('userData'), 'ai-secret.enc')
-  }
-
-  private secretPlainPath(): string {
-    return path.join(app.getPath('userData'), 'ai-secret.json')
-  }
-
   private storiesPath(): string {
     return path.join(this.rootDir(), 'stories.json')
   }
@@ -74,14 +67,16 @@ export class VocapAiStore {
   private writeJson(filePath: string, data: unknown, mode?: number): void {
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true })
-      fs.writeFileSync(filePath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode })
+      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
+      fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode })
       if (mode && process.platform !== 'win32') {
         try {
-          fs.chmodSync(filePath, mode)
+          fs.chmodSync(tmpPath, mode)
         } catch {
           // ignore chmod failures on restricted FS
         }
       }
+      fs.renameSync(tmpPath, filePath)
     } catch (err) {
       console.error(`[aiStore] failed writing ${path.basename(filePath)}:`, err)
     }
@@ -89,32 +84,16 @@ export class VocapAiStore {
 
   getApiKey(): string {
     if (this.cachedApiKey !== null) return this.cachedApiKey
-    const encPath = this.secretEncPath()
-    const plainPath = this.secretPlainPath()
-
-    if (fs.existsSync(encPath)) {
+    const raw = readSecretString('ai')
+    if (raw) {
       try {
-        if (safeStorage.isEncryptionAvailable()) {
-          const raw = safeStorage.decryptString(fs.readFileSync(encPath))
-          const parsed = JSON.parse(raw) as { apiKey?: string }
-          this.cachedApiKey = String(parsed.apiKey || '').trim()
-          return this.cachedApiKey
-        }
+        const parsed = JSON.parse(raw) as { apiKey?: string }
+        this.cachedApiKey = String(parsed.apiKey || '').trim()
+        return this.cachedApiKey
       } catch {
-        // fall through
+        // ignore malformed payload
       }
     }
-
-    if (fs.existsSync(plainPath)) {
-      const parsed = this.readJson<{ apiKey?: string }>(plainPath, {})
-      const key = String(parsed.apiKey || '').trim()
-      this.cachedApiKey = key
-      if (key && safeStorage.isEncryptionAvailable()) {
-        this.setApiKey(key)
-      }
-      return key
-    }
-
     this.cachedApiKey = ''
     return ''
   }
@@ -122,46 +101,15 @@ export class VocapAiStore {
   setApiKey(apiKey: string): AiPublicStatus {
     const clean = String(apiKey || '').trim()
     this.cachedApiKey = clean
-    const encPath = this.secretEncPath()
-    const plainPath = this.secretPlainPath()
-
     if (!clean) {
-      for (const p of [encPath, plainPath]) {
-        try {
-          if (fs.existsSync(p)) fs.unlinkSync(p)
-        } catch {
-          // ignore
-        }
-      }
+      deleteSecret('ai')
       return this.getPublicStatus()
     }
-
-    const payload = JSON.stringify({ apiKey: clean })
     try {
-      if (safeStorage.isEncryptionAvailable()) {
-        fs.mkdirSync(path.dirname(encPath), { recursive: true })
-        fs.writeFileSync(encPath, safeStorage.encryptString(payload), { mode: 0o600 })
-        if (process.platform !== 'win32') {
-          try {
-            fs.chmodSync(encPath, 0o600)
-          } catch {
-            // ignore
-          }
-        }
-        if (fs.existsSync(plainPath)) {
-          try {
-            fs.unlinkSync(plainPath)
-          } catch {
-            // ignore
-          }
-        }
-        return this.getPublicStatus()
-      }
-    } catch {
-      // fall back to 0600 file when OS keychain is unavailable
+      writeSecretString('ai', JSON.stringify({ apiKey: clean }))
+    } catch (err) {
+      console.error('[aiStore] failed writing ai apiKey:', err)
     }
-
-    this.writeJson(plainPath, { apiKey: clean }, 0o600)
     return this.getPublicStatus()
   }
 
