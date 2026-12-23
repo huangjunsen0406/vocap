@@ -1,7 +1,8 @@
-import { app, safeStorage } from 'electron'
+import { app } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { resolveSkin } from '@shared/skins'
+import { deleteSecret, readSecretString, writeSecretString } from './secretStorage'
 import type {
   DashboardData,
   ProgressState,
@@ -167,7 +168,8 @@ export const DEFAULT_PROGRESS: ProgressState = {
   bookName: '',
   bookVersion: 1,
   cloudNewWords: {},
-  cloudNewWordsSyncTime: '1999-01-01 01:01:01'
+  cloudNewWordsSyncTime: '1999-01-01 01:01:01',
+  pendingProcess: {}
 }
 
 export const DEFAULT_PREFERENCES: StudyPreferences = {
@@ -219,46 +221,29 @@ export class VocapStore {
     try {
       const target = this.filePath(name)
       fs.mkdirSync(path.dirname(target), { recursive: true })
-      fs.writeFileSync(target, JSON.stringify(data, null, 2), { encoding: 'utf8', mode })
+      const tmp = `${target}.${process.pid}.${Date.now()}.tmp`
+      fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode })
       if (mode && process.platform !== 'win32') {
         try {
-          fs.chmodSync(target, mode)
+          fs.chmodSync(tmp, mode)
         } catch {
           // ignore
         }
       }
+      fs.renameSync(tmp, target)
     } catch (err) {
       console.error(`[store] failed writing ${name}:`, err)
     }
   }
 
   private loadSession(): SessionPrivate | null {
-    const encPath = this.filePath('session.enc')
-    const plainPath = this.filePath('session.json')
-
-    if (fs.existsSync(encPath)) {
-      try {
-        if (safeStorage.isEncryptionAvailable()) {
-          const buf = fs.readFileSync(encPath)
-          const text = safeStorage.decryptString(buf)
-          return JSON.parse(text) as SessionPrivate
-        }
-      } catch {
-        // fall through to plain fallback
-      }
+    const raw = readSecretString('session')
+    if (!raw) return null
+    try {
+      return JSON.parse(raw) as SessionPrivate
+    } catch {
+      return null
     }
-
-    if (fs.existsSync(plainPath)) {
-      const plain = this.readJson<SessionPrivate | null>('session.json', null)
-      if (plain && safeStorage.isEncryptionAvailable()) {
-        // Migrate plaintext session into OS keychain / DPAPI encrypted storage
-        this.session = plain
-        this.saveSession()
-      }
-      return plain
-    }
-
-    return null
   }
 
   load(): void {
@@ -399,7 +384,8 @@ export class VocapStore {
       learned: rawProgress.learned || {},
       favs: rawProgress.favs || {},
       cloudNewWords: rawProgress.cloudNewWords || {},
-      cloudNewWordsSyncTime: rawProgress.cloudNewWordsSyncTime || '1999-01-01 01:01:01'
+      cloudNewWordsSyncTime: rawProgress.cloudNewWordsSyncTime || '1999-01-01 01:01:01',
+      pendingProcess: rawProgress.pendingProcess || {}
     }
 
     this.session = this.loadSession()
@@ -445,46 +431,15 @@ export class VocapStore {
   }
 
   saveSession(): void {
-    const encPath = this.filePath('session.enc')
-    const plainPath = this.filePath('session.json')
-
     if (!this.session) {
-      for (const p of [encPath, plainPath]) {
-        try {
-          if (fs.existsSync(p)) fs.unlinkSync(p)
-        } catch {
-          // ignore
-        }
-      }
+      deleteSecret('session')
       return
     }
-
     try {
-      if (safeStorage.isEncryptionAvailable()) {
-        fs.mkdirSync(path.dirname(encPath), { recursive: true })
-        const encrypted = safeStorage.encryptString(JSON.stringify(this.session))
-        fs.writeFileSync(encPath, encrypted, { mode: 0o600 })
-        if (process.platform !== 'win32') {
-          try {
-            fs.chmodSync(encPath, 0o600)
-          } catch {
-            // ignore
-          }
-        }
-        if (fs.existsSync(plainPath)) {
-          try {
-            fs.unlinkSync(plainPath)
-          } catch {
-            // ignore
-          }
-        }
-        return
-      }
-    } catch {
-      // fall back to 0600 file when OS keyring is unavailable
+      writeSecretString('session', JSON.stringify(this.session))
+    } catch (err) {
+      console.error('[store] failed writing session:', err)
     }
-
-    this.writeJson('session.json', this.session, 0o600)
   }
 
   savePlan(): void {

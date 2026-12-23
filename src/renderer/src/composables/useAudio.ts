@@ -1,10 +1,20 @@
 import { ref } from 'vue'
 import type { AccentType, DataSourceMode, TtsConfig, TtsLang, WordItem } from '@shared/types'
 
-const base64Cache = new Map<string, string | null>()
-const alphabetCache = new Map<string, string | null>()
-const remoteCache = new Map<string, string | null>()
-const ttsCache = new Map<string, string | null>()
+const MAX_AUDIO_CACHE_ENTRIES = 180
+const base64Cache = new Map<string, string>()
+const alphabetCache = new Map<string, string>()
+const remoteCache = new Map<string, string>()
+const ttsCache = new Map<string, string>()
+
+function cacheSetBounded(map: Map<string, string>, key: string, value: string): void {
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  if (map.size > MAX_AUDIO_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+}
 const playingKey = ref<string | null>(null)
 let currentTtsConfig: TtsConfig | null = null
 let currentDataSource: DataSourceMode = 'cloud'
@@ -104,11 +114,11 @@ function officialSpeechUrl(text: string, accent: AccentType): string {
 }
 
 async function fetchCachedRemote(url: string): Promise<string | null> {
-  if (!remoteCache.has(url)) {
-    const b64 = await window.api.fetchRemoteAudio(url)
-    remoteCache.set(url, b64)
-  }
-  return remoteCache.get(url) ?? null
+  const cached = remoteCache.get(url)
+  if (cached) return cached
+  const b64 = await window.api.fetchRemoteAudio(url)
+  if (b64) cacheSetBounded(remoteCache, url, b64)
+  return b64 ?? null
 }
 
 const UK_PREFERRED_VOICES = ['Martha', 'Serena', 'Kate', 'Shelley', 'Stephanie', 'Daniel', 'Arthur']
@@ -220,12 +230,13 @@ async function resolveWordBase64(word: WordItem, accent: AccentType): Promise<st
   const kind: AccentType = accent === 'UK' ? 'UK' : 'US'
   if (word.id > 0) {
     const cacheKey = `${currentDataSource}:${word.id}:${kind}`
-    if (!base64Cache.has(cacheKey)) {
-      const b64 = await window.api.getAudio(word.id, kind)
-      base64Cache.set(cacheKey, b64)
+    const cached = base64Cache.get(cacheKey)
+    if (cached) return cached
+    const b64 = await window.api.getAudio(word.id, kind)
+    if (b64) {
+      cacheSetBounded(base64Cache, cacheKey, b64)
+      return b64
     }
-    const local = base64Cache.get(cacheKey)
-    if (local) return local
   }
   if (currentDataSource === 'local') return null
   return fetchCachedRemote(officialSpeechUrl(word.w, kind))
@@ -314,11 +325,11 @@ export function useAudio() {
   }
 
   async function fetchCachedAlphabet(clipKey: string): Promise<string | null> {
-    if (!alphabetCache.has(clipKey)) {
-      const b64 = await window.api.getAlphabet(clipKey)
-      alphabetCache.set(clipKey, b64)
-    }
-    return alphabetCache.get(clipKey) ?? null
+    const cached = alphabetCache.get(clipKey)
+    if (cached) return cached
+    const b64 = await window.api.getAlphabet(clipKey)
+    if (b64) cacheSetBounded(alphabetCache, clipKey, b64)
+    return b64 ?? null
   }
 
   async function preloadAlphabet(clipKeys: string[]): Promise<void> {
@@ -375,11 +386,20 @@ export function useAudio() {
     fallbackText?: string,
     fallbackAccent: AccentType = 'US'
   ): Promise<boolean> {
+    const myGen = genCounter
     if (currentTtsConfig?.enabled && currentTtsConfig.overrideExampleAudio && fallbackText) {
-      return speakSentenceEnded(fallbackText, fallbackAccent, rate, key)
+      const ok = await tryCustomTts(fallbackText, fallbackAccent, rate, key, true)
+      if (ok || genCounter !== myGen) return ok
+      return speakTtsPromise(
+        fallbackText,
+        fallbackAccent,
+        Math.max(0.6, Math.min(1.6, rate * 0.94)),
+        key
+      )
     }
     if (!url) return false
     const b64 = await fetchCachedRemote(url)
+    if (genCounter !== myGen) return false
     if (!b64) return false
     return playDataAudio(b64, rate, key, true)
   }
@@ -403,12 +423,12 @@ export function useAudio() {
     if (currentDataSource !== 'local') {
       const cacheKey = `${type}:${clean}`
       try {
-        if (!ttsCache.has(cacheKey)) {
-          const b64 = await window.api.synthesizeTts(type, clean, word)
-          ttsCache.set(cacheKey, b64)
+        let b64: string | null = ttsCache.get(cacheKey) ?? null
+        if (!b64) {
+          b64 = await window.api.synthesizeTts(type, clean, word)
+          if (b64) cacheSetBounded(ttsCache, cacheKey, b64)
         }
         if (genCounter !== myGen) return false
-        const b64 = ttsCache.get(cacheKey)
         if (b64) {
           return playDataAudio(b64, 1, key, true)
         }

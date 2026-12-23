@@ -190,14 +190,18 @@ export class LexisClient {
 
     const res =
       method === 'GET'
-        ? await fetch(`${url}?${qs}`, { headers: baseHeaders })
+        ? await fetch(`${url}?${qs}`, {
+            headers: baseHeaders,
+            signal: AbortSignal.timeout(15_000)
+          })
         : await fetch(url, {
             method: 'POST',
             body: qs,
             headers: {
               ...baseHeaders,
               'Content-Type': 'application/x-www-form-urlencoded'
-            }
+            },
+            signal: AbortSignal.timeout(15_000)
           })
 
     const text = await res.text()

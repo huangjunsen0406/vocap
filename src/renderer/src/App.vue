@@ -190,6 +190,7 @@ function onAppContextMenu(ev: MouseEvent): void {
         v-show="app.activeDrawer.value === 'none'"
         :skin="app.state.value.settings.skin"
         :word="app.currentWord.value"
+        :book-words="app.state.value.words"
         :detail="app.currentDetail.value"
         :detail-loading="app.currentDetailLoading.value"
         :logged-in="!!app.state.value.session"

@@ -99,15 +99,20 @@ function extractSingleLookupTerm(raw: string): string | null {
   return clean
 }
 
+let instantLookupSeq = 0
+
 async function runInstantLookup(raw: string): Promise<void> {
+  const mySeq = ++instantLookupSeq
   const term = focusWord.value.trim() || extractSingleLookupTerm(raw)
   if (!term) {
     instantResult.value = null
+    instantLoading.value = false
     return
   }
   instantLoading.value = true
   try {
     const hit = await window.api.lookupWord(term)
+    if (mySeq !== instantLookupSeq) return
     instantResult.value = hit || {
       query: term,
       word: term,
@@ -116,7 +121,9 @@ async function runInstantLookup(raw: string): Promise<void> {
       senses: []
     }
   } finally {
-    instantLoading.value = false
+    if (mySeq === instantLookupSeq) {
+      instantLoading.value = false
+    }
   }
 }
 
@@ -248,17 +255,19 @@ async function runLookup(): Promise<void> {
       text: clean,
       focusWord: focusWord.value.trim() || undefined
     })
+    if (stream.activeRequestId.value !== reqId) return
     if (res.ok && res.result) {
       lastResult.value = res.result
       stream.text.value = res.result.raw
-      stream.finish()
+      stream.finish(undefined, reqId)
     } else if (res.error && res.error !== '已取消') {
-      stream.finish(res.error)
+      stream.finish(res.error, reqId)
     } else {
-      stream.finish()
+      stream.finish(undefined, reqId)
     }
   } catch (err) {
-    stream.finish(err instanceof Error ? err.message : String(err))
+    if (stream.activeRequestId.value !== reqId) return
+    stream.finish(err instanceof Error ? err.message : String(err), reqId)
   }
 }
 

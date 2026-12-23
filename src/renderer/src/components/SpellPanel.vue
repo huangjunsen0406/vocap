@@ -220,6 +220,7 @@ function getGhostHint(slot: SlotDescriptor): string {
 function commitCompletion(): void {
   if (!settledMark.value) return
   const m = settledMark.value
+  settledMark.value = null
   clearTimers()
   emit('complete', m)
 }
@@ -354,6 +355,10 @@ onMounted(() => {
 onUnmounted(() => {
   clearTimers()
   window.removeEventListener('keydown', handleKeydown)
+  if (audioCtx) {
+    void audioCtx.close().catch(() => {})
+    audioCtx = null
+  }
 })
 </script>
 

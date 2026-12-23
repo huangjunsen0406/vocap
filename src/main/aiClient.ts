@@ -183,6 +183,7 @@ export class VocapAiClient {
           if (!line.startsWith('data:')) continue
           const dataStr = line.slice(5).trim()
           if (dataStr === '[DONE]') {
+            void reader.cancel().catch(() => {})
             return { text: fullText }
           }
           try {

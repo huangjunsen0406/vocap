@@ -195,6 +195,28 @@ export interface AiSavedSentence {
   createdAt: number
 }
 
+export interface AiMorphemePart {
+  text: string
+  meaning: string
+  role: 'prefix' | 'root' | 'connector' | 'suffix'
+}
+
+export interface AiRelatedWord {
+  word: string
+  pos?: string
+  meaning: string
+}
+
+export interface AiWordStructured {
+  morphemes?: AiMorphemePart[]
+  morphemeSummary?: string
+  etymology?: string
+  collocations?: Array<{ en: string; cn: string }>
+  derivatives?: AiRelatedWord[]
+  synonyms?: AiRelatedWord[]
+  antonyms?: AiRelatedWord[]
+}
+
 export interface AiWordNote {
   word: string
   promptVersion: number
@@ -202,6 +224,7 @@ export interface AiWordNote {
   raw: string
   sections: AiSection[]
   familyWords: string[]
+  structured?: AiWordStructured
   savedSentences: AiSavedSentence[]
   updatedAt: number
 }
@@ -573,6 +596,7 @@ export interface ProgressState {
   bookVersion?: number
   cloudNewWords?: Record<string, CloudNewWordEntry>
   cloudNewWordsSyncTime?: string
+  pendingProcess?: Record<string, Record<string, unknown>>
 }
 
 export interface SessionPublic {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { isRecordDueForReview } from '@shared/fsrs'
 import {
   AlertTriangle,
   BookOpen,
@@ -80,11 +81,6 @@ const todayStartTs = (): number => {
   d.setHours(0, 0, 0, 0)
   return d.getTime()
 }
-const todayYmd = (): string => {
-  const d = new Date()
-  const p = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`
-}
 
 const wordById = computed(() => {
   const m = new Map<number, WordItem>()
@@ -108,11 +104,7 @@ const todayList = computed(() => {
 
 const reviewList = computed(() => {
   const learned = props.progress.learned || {}
-  const ymd = todayYmd()
-  return learnedList.value.filter((w) => {
-    const rd = learned[String(w.id)]?.rd
-    return !!rd && rd <= ymd
-  })
+  return learnedList.value.filter((w) => isRecordDueForReview(learned[String(w.id)]))
 })
 
 type Step = 'source' | 'units' | 'setup' | 'playing'
@@ -207,45 +199,51 @@ function waitInterruptible(ms: number, myToken: number): Promise<boolean> {
 }
 
 async function runDictationLoop(myToken: number): Promise<void> {
-  while (myToken === runToken && isPlaying.value) {
-    const w = activeWord.value
-    if (!w) {
-      stopPlayback()
-      return
-    }
-
-    const totalRepeats = props.config.playCount
-    const gapMs = props.config.intervalSec * 1000
-
-    for (let round = 1; round <= totalRepeats; round++) {
-      if (myToken !== runToken || !isPlaying.value) return
-      currentRound.value = round
-
-      if (props.config.mode === 'pronunciation') {
-        const ok = await audio.playWordEnded(w, props.accent, 1, `dict-w:${w.id}:${round}`)
-        if (!ok || myToken !== runToken || !isPlaying.value) return
-      } else {
-        const zh = meaningForTts.value || w.senses?.[0]?.i || w.w
-        const ok = await audio.speakChineseEnded(zh, `dict-m:${w.id}:${round}`, w.w, 1)
-        if (!ok || myToken !== runToken || !isPlaying.value) return
-      }
-
-      if (!(await waitInterruptible(gapMs, myToken))) return
-    }
-
-    if (props.config.autoNext) {
-      if (index.value < playlist.value.length - 1) {
-        index.value += 1
-        revealed.value = false
-        currentRound.value = 0
-      } else {
-        finished.value = true
+  try {
+    while (myToken === runToken && isPlaying.value) {
+      const w = activeWord.value
+      if (!w) {
         stopPlayback()
         return
       }
-    } else {
-      stopPlayback()
-      return
+
+      const totalRepeats = props.config.playCount
+      const gapMs = props.config.intervalSec * 1000
+
+      for (let round = 1; round <= totalRepeats; round++) {
+        if (myToken !== runToken || !isPlaying.value) return
+        currentRound.value = round
+
+        if (props.config.mode === 'pronunciation') {
+          const ok = await audio.playWordEnded(w, props.accent, 1, `dict-w:${w.id}:${round}`)
+          if (!ok || myToken !== runToken || !isPlaying.value) return
+        } else {
+          const zh = meaningForTts.value || w.senses?.[0]?.i || w.w
+          const ok = await audio.speakChineseEnded(zh, `dict-m:${w.id}:${round}`, w.w, 1)
+          if (!ok || myToken !== runToken || !isPlaying.value) return
+        }
+
+        if (!(await waitInterruptible(gapMs, myToken))) return
+      }
+
+      if (props.config.autoNext) {
+        if (index.value < playlist.value.length - 1) {
+          index.value += 1
+          revealed.value = false
+          currentRound.value = 0
+        } else {
+          finished.value = true
+          stopPlayback()
+          return
+        }
+      } else {
+        stopPlayback()
+        return
+      }
+    }
+  } finally {
+    if (myToken === runToken && isPlaying.value) {
+      isPlaying.value = false
     }
   }
 }

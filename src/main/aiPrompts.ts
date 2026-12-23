@@ -1,14 +1,17 @@
 import type {
   AiLookupExtractedWord,
+  AiMorphemePart,
+  AiRelatedWord,
   AiSection,
   AiStoryLevel,
   AiStoryStyle,
+  AiWordStructured,
   OverviewData,
   WordSense
 } from '@shared/types'
 import type { ChatMessage } from './aiClient'
 
-export const AI_WORD_NOTE_PROMPT_VERSION = 1
+export const AI_WORD_NOTE_PROMPT_VERSION = 2
 
 function fmtSenses(senses: WordSense[]): string {
   if (!senses.length) return '（暂无本地释义）'
@@ -45,18 +48,22 @@ export function buildWordNoteMessages(params: {
         confuseHint,
         ctxHint,
         '',
-        '请严格按以下 5 个二级标题输出：',
+        '请严格按以下 6 个二级标题输出：',
         '## 核心意象',
         '用 1~2 句话讲透该词最底层的核心画面，串联起它的主要词义。',
         '',
-        '## 词源拆解',
-        '拆解前缀 / 词根 / 后缀（若为原生基础词则说明词源演变）+ 1 句好记的联想记忆法（不要牵强谐音）。',
+        '## 构词与词源',
+        '第一行（若有词根词缀拆分）严格用格式：构词：前缀-(中文义) + 词根(中文义) + -后缀(中文义) -> 核心义（若为原生不可拆基础词可省略此行）。',
+        '第二行：用 1~2 句话说明拉丁/古法语词源演变与本义引申。',
+        '',
+        '## 固定搭配',
+        '列出 2~3 个高频地道搭配，每行格式：- english phrase | 简明中文义',
         '',
         '## 同源词族',
-        '列出 2~4 个高频派生词，每行格式：- word（词性. 简明中文义）',
+        '列出 2~4 个高频派生词，词性请用英文缩写（如 n. / v. / adj. / adv.），每行格式：- word | n. | 简明中文义',
         '',
-        '## 易混辨析',
-        '对比 2 个最易混淆词，每行格式：- 对比词：一句话点明用法差异 + 极短英文对比示例。',
+        '## 近义反义',
+        '列出 1~2 个近义词和 1 个反义词（如有），每行格式：- 近义 | word | 简明中文义 或 - 反义 | word | 简明中文义',
         '',
         '## 场景例句',
         '给出 1 句贴合背景的地道英文例句，换行给出自然中文翻译。'
@@ -342,6 +349,185 @@ export function extractFamilyWords(sections: AiSection[]): string[] {
     }
   }
   return words.slice(0, 6)
+}
+
+const ZH_POS_MAP: Array<[RegExp, string]> = [
+  [/名词/, 'n.'],
+  [/动词/, 'v.'],
+  [/形容词/, 'adj.'],
+  [/副词/, 'adv.'],
+  [/连词/, 'conj.'],
+  [/介词/, 'prep.'],
+  [/代词/, 'pron.'],
+  [/感叹词/, 'int.'],
+  [/数词/, 'num.'],
+  [/冠词/, 'art.']
+]
+
+function normalizePosBadge(raw: string): string {
+  const clean = raw.trim()
+  if (!clean) return ''
+  if (/^[a-z]{1,6}\.?$/i.test(clean)) {
+    const low = clean.toLowerCase()
+    return low.endsWith('.') ? low : `${low}.`
+  }
+  const hits: string[] = []
+  for (const [re, abbr] of ZH_POS_MAP) {
+    if (re.test(clean) && !hits.includes(abbr)) hits.push(abbr)
+  }
+  if (hits.length && clean.length <= 10) return hits.slice(0, 2).join('/')
+  return ''
+}
+
+function classifyMorphemeRole(token: string, idx: number, total: number): AiMorphemePart['role'] {
+  const t = token.trim()
+  if (/^-[aeiou]-$/i.test(t)) return 'connector'
+  if (idx === 0 && t.endsWith('-') && total > 1 && t.length <= 8) return 'prefix'
+  if (idx === total - 1 && t.startsWith('-') && total > 1) return 'suffix'
+  if (t.startsWith('-') && !t.endsWith('-')) return 'suffix'
+  return 'root'
+}
+
+export function extractStructuredWordData(sections: AiSection[]): AiWordStructured {
+  const out: AiWordStructured = {}
+
+  // 1. Morphemes & Etymology
+  const etymSec = sections.find((s) => /构词|词源|拆解/.test(s.title))
+  if (etymSec) {
+    const lines = etymSec.body
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+    const etymLines: string[] = []
+    for (const line of lines) {
+      const mMorph = line.match(/^(?:[-*•]\s*)?(?:\*\*)?构词(?:\*\*)?\s*[:：]\s*(.+)$/)
+      if (mMorph && !out.morphemes) {
+        const expr = mMorph[1].trim()
+        const [lhs, rhs] = expr.split(/\s*(?:->|→|=>|=)\s*/)
+        const rawTokens = lhs
+          .split(/\s*\+\s*/)
+          .map((t) => t.trim())
+          .filter(Boolean)
+        const parts: AiMorphemePart[] = []
+        rawTokens.forEach((rawTok, idx) => {
+          const mPart = rawTok.match(/^[*`]*([A-Za-z-]+)[*`]*\s*[（(]([^）)]+)[）)]$/)
+          if (mPart) {
+            const text = mPart[1].trim()
+            const meaning = mPart[2].trim()
+            const isConn = /^-[aeiou]-$/i.test(text) || /连接元音/.test(meaning)
+            parts.push({
+              text,
+              meaning,
+              role: isConn ? 'connector' : classifyMorphemeRole(text, idx, rawTokens.length)
+            })
+          }
+        })
+        if (parts.length >= 2) {
+          // Ensure at least one part is tagged 'root'
+          if (!parts.some((p) => p.role === 'root')) {
+            const candidate = parts.find((p) => p.role !== 'connector') || parts[0]
+            candidate.role = 'root'
+          }
+          out.morphemes = parts
+          if (rhs?.trim()) {
+            out.morphemeSummary = rhs.replace(/^[*`「『]+|[*`」』]+$/g, '').trim()
+          }
+          continue
+        }
+      }
+      etymLines.push(line.replace(/^[-*•]\s*/, ''))
+    }
+    if (etymLines.length) {
+      out.etymology = etymLines.join(' ').replace(/\*\*/g, '').trim()
+    }
+  }
+
+  // 2. Collocations
+  const collSec = sections.find((s) => /搭配|词组/.test(s.title))
+  if (collSec) {
+    const colls: Array<{ en: string; cn: string }> = []
+    for (const rawLine of collSec.body.split('\n')) {
+      const clean = rawLine.replace(/^[-*•\d.)\s]+/, '').trim()
+      if (!clean) continue
+      const parts = clean.split(/\s*[|｜]\s*|\s*[:：]\s*/)
+      if (parts.length >= 2) {
+        const en = parts[0].replace(/[*`]/g, '').trim()
+        const cn = parts.slice(1).join(' ').replace(/[*`]/g, '').trim()
+        if (en && /[A-Za-z]/.test(en) && cn) {
+          colls.push({ en, cn })
+        }
+      }
+    }
+    if (colls.length) out.collocations = colls.slice(0, 5)
+  }
+
+  // 3. Derivatives (word family)
+  const famSec = sections.find((s) => /词族|派生/.test(s.title))
+  if (famSec) {
+    const derivs: AiRelatedWord[] = []
+    for (const rawLine of famSec.body.split('\n')) {
+      const clean = rawLine.replace(/^[-*•\d.)\s]+/, '').trim()
+      if (!clean) continue
+      if (clean.includes('|') || clean.includes('｜')) {
+        const cols = clean
+          .split(/\s*[|｜]\s*/)
+          .map((c) => c.replace(/[*`]/g, '').trim())
+          .filter(Boolean)
+        if (cols.length >= 2 && /^[A-Za-z][A-Za-z'-]{1,28}$/.test(cols[0])) {
+          const posBadge = cols.length >= 3 ? normalizePosBadge(cols[1]) : ''
+          if (posBadge) {
+            derivs.push({
+              word: cols[0],
+              pos: posBadge,
+              meaning: cols.slice(2).join(' ')
+            })
+          } else {
+            derivs.push({ word: cols[0], meaning: cols.slice(1).join(' ') })
+          }
+          continue
+        }
+      }
+      // Fallback for legacy format: word（n. 中文义）
+      const mLeg = clean.match(
+        /^[*`]*([A-Za-z][A-Za-z'-]{1,28})[*`]*\s*[（(]\s*(?:([a-z]{1,6})\.\s*)?([^）)]+)[）)]/i
+      )
+      if (mLeg) {
+        derivs.push({
+          word: mLeg[1].trim(),
+          pos: mLeg[2]?.toLowerCase() || '',
+          meaning: mLeg[3].trim()
+        })
+      }
+    }
+    if (derivs.length) out.derivatives = derivs.slice(0, 6)
+  }
+
+  // 4. Synonyms & Antonyms
+  const relSec = sections.find((s) => /近义|反义|同义/.test(s.title))
+  if (relSec) {
+    const syns: AiRelatedWord[] = []
+    const ants: AiRelatedWord[] = []
+    for (const rawLine of relSec.body.split('\n')) {
+      const clean = rawLine.replace(/^[-*•\d.)\s]+/, '').trim()
+      if (!clean) continue
+      const cols = clean
+        .split(/\s*[|｜]\s*/)
+        .map((c) => c.replace(/[*`]/g, '').trim())
+        .filter(Boolean)
+      if (cols.length >= 3 && /^[A-Za-z][A-Za-z' -]{1,32}$/.test(cols[1])) {
+        const item: AiRelatedWord = { word: cols[1], meaning: cols.slice(2).join(' ') }
+        if (/反义|ant/i.test(cols[0])) {
+          ants.push(item)
+        } else if (/近义|同义|syn/i.test(cols[0])) {
+          syns.push(item)
+        }
+      }
+    }
+    if (syns.length) out.synonyms = syns.slice(0, 5)
+    if (ants.length) out.antonyms = ants.slice(0, 4)
+  }
+
+  return out
 }
 
 export function parseStoryOutput(raw: string): {

@@ -170,7 +170,7 @@ function toggleCatalog(): void {
           variant="ghost"
           size="icon-sm"
           :disabled="syncing"
-          title="同步最新统计"
+          title="从云端拉取最新进度与统计"
           @click="emit('sync')"
         >
           <RefreshCw class="h-3.5 w-3.5" :class="syncing ? 'animate-spin' : ''" />
@@ -374,15 +374,6 @@ function toggleCatalog(): void {
             @click="applyGoal(Number(dailyInput))"
           >
             保存计划
-          </Button>
-          <Button
-            variant="outline"
-            size="xs"
-            :disabled="!canAct"
-            :title="isLocal ? '记录今日完成打卡' : '上报今日完成'"
-            @click="emit('finishDaily')"
-          >
-            {{ isLocal ? '标记今日完成' : '上报今日完成' }}
           </Button>
         </div>
       </Card>

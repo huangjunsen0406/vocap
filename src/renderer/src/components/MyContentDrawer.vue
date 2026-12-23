@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { isRecordDueForReview } from '@shared/fsrs'
 import {
   BookMarked,
   BookOpen,
@@ -70,11 +71,6 @@ const todayStartTs = (): number => {
   d.setHours(0, 0, 0, 0)
   return d.getTime()
 }
-const todayYmd = (): string => {
-  const d = new Date()
-  const p = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`
-}
 
 const learnedList = computed(() => {
   const learned = props.progress.learned || {}
@@ -91,11 +87,7 @@ const todayList = computed(() => {
 
 const reviewList = computed(() => {
   const learned = props.progress.learned || {}
-  const ymd = todayYmd()
-  return learnedList.value.filter((w) => {
-    const rd = learned[String(w.id)]?.rd
-    return !!rd && rd <= ymd
-  })
+  return learnedList.value.filter((w) => isRecordDueForReview(learned[String(w.id)]))
 })
 
 const previewCount = computed(() => {

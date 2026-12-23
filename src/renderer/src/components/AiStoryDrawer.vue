@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { isRecordDueForReview } from '@shared/fsrs'
 import { ChevronLeft, Eye, EyeOff, History, Play, Sparkles, Square, Trash2, X } from '@lucide/vue'
 import type {
   AccentType,
@@ -74,12 +75,6 @@ const todayStartTs = (): number => {
   return d.getTime()
 }
 
-const todayYmd = (): string => {
-  const d = new Date()
-  const p = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`
-}
-
 const learnedList = computed(() => {
   const learned = props.progress.learned || {}
   return props.words
@@ -95,11 +90,7 @@ const todayWords = computed(() => {
 
 const reviewWords = computed(() => {
   const learned = props.progress.learned || {}
-  const ymd = todayYmd()
-  return learnedList.value.filter((w) => {
-    const rd = learned[String(w.id)]?.rd
-    return !!rd && rd <= ymd
-  })
+  return learnedList.value.filter((w) => isRecordDueForReview(learned[String(w.id)]))
 })
 
 const weakWords = computed(() => {
@@ -317,17 +308,19 @@ async function generateStory(): Promise<void> {
       style: style.value,
       level: level.value
     })
+    if (stream.activeRequestId.value !== reqId) return
     if (res.ok && res.story) {
       activeStory.value = res.story
       stories.value = await window.api.aiListStories()
-      stream.finish()
+      stream.finish(undefined, reqId)
     } else if (res.error && res.error !== '已取消') {
-      stream.finish(res.error)
+      stream.finish(res.error, reqId)
     } else {
-      stream.finish()
+      stream.finish(undefined, reqId)
     }
   } catch (err) {
-    stream.finish(err instanceof Error ? err.message : String(err))
+    if (stream.activeRequestId.value !== reqId) return
+    stream.finish(err instanceof Error ? err.message : String(err), reqId)
   }
 }
 

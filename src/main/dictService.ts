@@ -618,6 +618,7 @@ export class GeneralDictService {
   }
 
   removeEcdict(): EcdictStatus {
+    this.cancelDownload()
     this.close()
     const p = this.ecdictPath()
     for (const f of [p, `${p}-wal`, `${p}-shm`]) {
@@ -671,15 +672,29 @@ export class GeneralDictService {
             percent: 1,
             message: '正在连接开源 ECDICT 词典源…'
           })
-          const r = await fetch(url, {
-            headers: { 'User-Agent': 'Vocap/1.3' },
-            signal: ac.signal
-          })
-          if (r.ok && r.body) {
-            response = r
-            break
+          const connectTimer = setTimeout(() => {
+            if (!ac.signal.aborted) {
+              connectAc.abort()
+            }
+          }, 15_000)
+          const connectAc = new AbortController()
+          const onUserAbort = (): void => connectAc.abort()
+          ac.signal.addEventListener('abort', onUserAbort, { once: true })
+          try {
+            const r = await fetch(url, {
+              headers: { 'User-Agent': 'Vocap/1.3' },
+              signal: connectAc.signal
+            })
+            clearTimeout(connectTimer)
+            if (r.ok && r.body) {
+              response = r
+              break
+            }
+            lastErr = `HTTP ${r.status}`
+          } finally {
+            clearTimeout(connectTimer)
+            ac.signal.removeEventListener('abort', onUserAbort)
           }
-          lastErr = `HTTP ${r.status}`
         } catch (err) {
           if (ac.signal.aborted) throw new Error('已取消下载', { cause: err })
           lastErr = err instanceof Error ? err.message : String(err)
@@ -694,22 +709,53 @@ export class GeneralDictService {
 
       const totalBytes = Number(response.headers.get('content-length') || 66_009_548)
       const ws = fs.createWriteStream(tmpCsv)
+      let streamError: Error | null = null
+      ws.on('error', (err) => {
+        streamError = err
+      })
       const reader = response.body.getReader()
       let downloadedBytes = 0
       let lastReportAt = 0
 
       try {
         while (true) {
+          if (streamError) throw streamError
           const { done, value } = await reader.read()
           if (done) break
           if (ac.signal.aborted) {
+            void reader.cancel().catch(() => {})
             ws.destroy()
             throw new Error('已取消下载')
           }
           if (value) {
             downloadedBytes += value.byteLength
             if (!ws.write(value)) {
-              await new Promise<void>((resolve) => ws.once('drain', resolve))
+              await new Promise<void>((resolve, reject) => {
+                if (streamError) {
+                  reject(streamError)
+                  return
+                }
+                const cleanup = (): void => {
+                  ws.off('drain', onDrain)
+                  ws.off('error', onErr)
+                  ws.off('close', onClose)
+                }
+                const onDrain = (): void => {
+                  cleanup()
+                  resolve()
+                }
+                const onErr = (e: Error): void => {
+                  cleanup()
+                  reject(e)
+                }
+                const onClose = (): void => {
+                  cleanup()
+                  resolve()
+                }
+                ws.once('drain', onDrain)
+                ws.once('error', onErr)
+                ws.once('close', onClose)
+              })
             }
             const now = Date.now()
             if (now - lastReportAt >= 200) {
@@ -727,7 +773,18 @@ export class GeneralDictService {
           }
         }
       } finally {
-        await new Promise<void>((resolve) => ws.end(() => resolve()))
+        if (!ws.destroyed && !ws.writableEnded) {
+          await new Promise<void>((resolve) => {
+            const onDone = (): void => {
+              ws.off('error', onDone)
+              ws.off('close', onDone)
+              resolve()
+            }
+            ws.once('error', onDone)
+            ws.once('close', onDone)
+            ws.end(onDone)
+          })
+        }
       }
 
       const status = await this.indexEcdictCsvFile(tmpCsv, onProgress, ac.signal, 55)
@@ -803,32 +860,35 @@ export class GeneralDictService {
       message: '正在读取 SQLite 词典库并构建索引…'
     })
     const src = new DatabaseSync(srcPath, { readOnly: true })
-    const tables = src.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{
-      name?: string
-    }>
-    const tableNames = new Set(tables.map((t) => String(t.name || '')))
-    const srcTable = tableNames.has('stardict')
-      ? 'stardict'
-      : tableNames.has('entries')
-        ? 'entries'
-        : ''
-    if (!srcTable) {
-      src.close()
-      throw new Error('未在 SQLite 文件中找到 ECDICT 表（stardict 或 entries）')
-    }
-
     const targetPath = this.ecdictPath()
     fs.mkdirSync(path.dirname(targetPath), { recursive: true })
     const tmpDb = `${targetPath}.tmp`
-    try {
-      if (fs.existsSync(tmpDb)) fs.unlinkSync(tmpDb)
-    } catch {
-      // ignore
-    }
-
-    const dst = new DatabaseSync(tmpDb)
+    let dst: DatabaseSync | null = null
     let count = 0
+    let succeeded = false
     try {
+      const tables = src
+        .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+        .all() as Array<{
+        name?: string
+      }>
+      const tableNames = new Set(tables.map((t) => String(t.name || '')))
+      const srcTable = tableNames.has('stardict')
+        ? 'stardict'
+        : tableNames.has('entries')
+          ? 'entries'
+          : ''
+      if (!srcTable) {
+        throw new Error('未在 SQLite 文件中找到 ECDICT 表（stardict 或 entries）')
+      }
+
+      try {
+        if (fs.existsSync(tmpDb)) fs.unlinkSync(tmpDb)
+      } catch {
+        // ignore
+      }
+
+      dst = new DatabaseSync(tmpDb)
       dst.exec(`
         PRAGMA journal_mode = MEMORY;
         PRAGMA synchronous = OFF;
@@ -885,9 +945,27 @@ export class GeneralDictService {
       dst.exec('CREATE INDEX idx_entries_lower ON entries(word_lower);')
       dst.prepare('INSERT INTO meta(key, value) VALUES (?, ?)').run('word_count', String(count))
       dst.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;')
+      succeeded = true
     } finally {
-      src.close()
-      dst.close()
+      try {
+        src.close()
+      } catch {
+        // ignore
+      }
+      if (dst) {
+        try {
+          dst.close()
+        } catch {
+          // ignore
+        }
+      }
+      if (!succeeded) {
+        try {
+          if (fs.existsSync(tmpDb)) fs.unlinkSync(tmpDb)
+        } catch {
+          // ignore
+        }
+      }
     }
 
     if (count === 0) {

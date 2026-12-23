@@ -7,6 +7,7 @@ import type {
   WordDetail,
   WordItem
 } from '@shared/types'
+import { isRecordDueForReview } from '@shared/fsrs'
 import { useAudio } from './useAudio'
 import { splitSyllables } from '@renderer/utils/syllables'
 
@@ -69,11 +70,6 @@ export function useWalkman(deps: {
     d.setHours(0, 0, 0, 0)
     return d.getTime()
   }
-  const todayYmd = (): string => {
-    const d = new Date()
-    const p = (n: number): string => String(n).padStart(2, '0')
-    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`
-  }
 
   const words = computed(() => deps.state.value?.words || [])
   const progress = computed(() => deps.state.value?.progress)
@@ -116,11 +112,7 @@ export function useWalkman(deps: {
 
   const reviewList = computed(() => {
     const learned = progress.value?.learned || {}
-    const ymd = todayYmd()
-    return learnedList.value.filter((w) => {
-      const rd = learned[String(w.id)]?.rd
-      return !!rd && rd <= ymd
-    })
+    return learnedList.value.filter((w) => isRecordDueForReview(learned[String(w.id)]))
   })
 
   const previewList = computed(() => {
@@ -336,7 +328,7 @@ export function useWalkman(deps: {
         if (!w) {
           return
         }
-        const detail = await deps.ensureDetail(w.id)
+        const detail = w.id > 0 ? await deps.ensureDetail(w.id) : null
         if (myToken !== runToken || !isPlaying.value) return
         currentDetail.value = detail
 
@@ -612,7 +604,9 @@ export function useWalkman(deps: {
         currentDetail.value = null
         return
       }
-      currentDetail.value = await deps.ensureDetail(id)
+      const d = await deps.ensureDetail(id)
+      if (activeWord.value?.id !== id) return
+      currentDetail.value = d
     },
     { immediate: true }
   )

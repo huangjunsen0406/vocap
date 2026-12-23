@@ -618,9 +618,14 @@ function extractZipEntry(zipBuf: Buffer, matchName: (name: string) => boolean): 
       const lNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26)
       const lExtraLen = zipBuf.readUInt16LE(localHeaderOffset + 28)
       const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen
+      if (dataStart > zipBuf.length || dataStart + compSize > zipBuf.length) return null
       const compData = zipBuf.subarray(dataStart, dataStart + compSize)
-      if (method === 0) return Buffer.from(compData)
-      if (method === 8) return zlib.inflateRawSync(compData)
+      if (method === 0) {
+        return compData.length <= 128 * 1024 * 1024 ? Buffer.from(compData) : null
+      }
+      if (method === 8) {
+        return zlib.inflateRawSync(compData, { maxOutputLength: 128 * 1024 * 1024 })
+      }
       return null
     }
     cdOffset += 46 + nameLen + extraLen + commentLen
@@ -684,16 +689,28 @@ function extractZipEntries(
       const lNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26)
       const lExtraLen = zipBuf.readUInt16LE(localHeaderOffset + 28)
       const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen
+      if (dataStart > zipBuf.length || dataStart + compSize > zipBuf.length) {
+        cdOffset += 46 + nameLen + extraLen + commentLen
+        continue
+      }
       const compData = zipBuf.subarray(dataStart, dataStart + compSize)
+      const remainingBudget = Math.min(20 * 1024 * 1024, maxTotalBytes - totalBytes)
+      if (remainingBudget <= 0) break
       try {
         const buf =
-          method === 0 ? Buffer.from(compData) : method === 8 ? zlib.inflateRawSync(compData) : null
+          method === 0
+            ? compData.length <= remainingBudget
+              ? Buffer.from(compData)
+              : null
+            : method === 8
+              ? zlib.inflateRawSync(compData, { maxOutputLength: remainingBudget })
+              : null
         if (buf && buf.length > 0 && totalBytes + buf.length <= maxTotalBytes) {
           totalBytes += buf.length
           result.set(name, buf)
         }
       } catch {
-        // skip corrupted media entry
+        // skip corrupted or oversized media entry
       }
     }
     cdOffset += 46 + nameLen + extraLen + commentLen
@@ -762,7 +779,8 @@ function parseAnkiApkg(
     const registerAudioRef = (origName: string): string => {
       const zipKey = nameToZipKey.get(origName)
       if (!zipKey) return ''
-      const safe = `${zipKey}_${sanitizeMediaFilename(origName)}`
+      const safe = sanitizeMediaFilename(`${zipKey}_${origName}`)
+      if (!safe) return ''
       neededZipKeys.add(zipKey)
       zipKeyToSafeName.set(zipKey, safe)
       return safe

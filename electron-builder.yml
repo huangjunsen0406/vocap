@@ -18,6 +18,8 @@ files:
   - '!src/*'
   - '!docs/*'
   - '!build/*'
+  - '!promo-video/**'
+  - '!pelican-bicycle-62.html'
   - '!electron.vite.config.{js,ts,mjs,cjs}'
   - '!{components.json,.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,CONTRIBUTING.md,README.md}'
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml,pnpm-workspace.yaml}'
