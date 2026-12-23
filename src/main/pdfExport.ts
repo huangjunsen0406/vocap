@@ -330,19 +330,19 @@ export async function exportWorksheetPdf(
     os.tmpdir(),
     `vocap-worksheet-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.html`
   )
-  await fs.promises.writeFile(tmpHtml, html, 'utf-8')
-
   const safeHeaderTitle = escapeHtml(payload.title || 'Vocap 单词默写纸')
-  const pdfWin = new BrowserWindow({
-    show: false,
-    width: 794,
-    height: 1123,
-    webPreferences: {
-      javascript: false,
-      sandbox: true
-    }
-  })
+  let pdfWin: BrowserWindow | null = null
   try {
+    await fs.promises.writeFile(tmpHtml, html, 'utf-8')
+    pdfWin = new BrowserWindow({
+      show: false,
+      width: 794,
+      height: 1123,
+      webPreferences: {
+        javascript: false,
+        sandbox: true
+      }
+    })
     await pdfWin.loadFile(tmpHtml)
     const pdfBuf = await pdfWin.webContents.printToPDF({
       pageSize: 'A4',
@@ -354,7 +354,7 @@ export async function exportWorksheetPdf(
     })
     await fs.promises.writeFile(targetPath, pdfBuf)
   } finally {
-    if (!pdfWin.isDestroyed()) {
+    if (pdfWin && !pdfWin.isDestroyed()) {
       pdfWin.destroy()
     }
     await fs.promises.unlink(tmpHtml).catch(() => {})

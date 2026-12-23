@@ -29,8 +29,9 @@ export function buildOverviewExport(data: OverviewData, uid: string): Record<str
     const back = learnW.length - 1 - i
     const d = new Date(now)
     d.setDate(d.getDate() - back)
-    const expected = back === 0 ? '今日' : localDateISO(d).slice(5)
-    if (row.date !== expected) weekLabelsOk = false
+    const expectedPadded = back === 0 ? '今日' : localDateISO(d).slice(5)
+    const expectedUnpadded = back === 0 ? '今日' : `${d.getMonth() + 1}-${d.getDate()}`
+    if (row.date !== expectedPadded && row.date !== expectedUnpadded) weekLabelsOk = false
     const out: Record<string, unknown> = {
       date: row.date,
       learn: row.learnNum ?? 0,
@@ -52,8 +53,9 @@ export function buildOverviewExport(data: OverviewData, uid: string): Record<str
       m += 12
       y -= 1
     }
-    const expected = back === 0 ? '本月' : pad2(m + 1)
-    if (row.date !== expected) monthLabelsOk = false
+    const expectedPadded = back === 0 ? '本月' : pad2(m + 1)
+    const expectedLocal = back === 0 ? '本月' : `${m + 1}月`
+    if (row.date !== expectedPadded && row.date !== expectedLocal) monthLabelsOk = false
     const out: Record<string, unknown> = {
       index: i,
       date: row.date,
@@ -70,7 +72,8 @@ export function buildOverviewExport(data: OverviewData, uid: string): Record<str
   const info: Record<string, unknown> = {
     exported_at: isoWithOffset(now),
     uid,
-    source: 'https://learnywhere.cn/api/bb/dashboard/profile/search',
+    source:
+      uid === 'local' ? 'local-sqlite' : 'https://learnywhere.cn/api/bb/dashboard/profile/search',
     today: {
       learn: todayLearn?.learnNum ?? 0,
       review: todayLearn?.reviewNum ?? 0,

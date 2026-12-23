@@ -36,13 +36,33 @@ export function registerTtsIpc(deps: TtsIpcDeps): void {
         ...store.settings.tts,
         ...(params.overrideConfig || {})
       }
+      // Never leak stored TTS/AI keys to a different origin via overrideConfig unless caller supplied overrideApiKey
+      let effectiveOverrideKey = params.overrideApiKey
+      if (effectiveOverrideKey === undefined && params.overrideConfig) {
+        const checkChangedOrigin = (nextUrl?: string, savedUrl?: string): boolean => {
+          if (nextUrl === undefined || nextUrl.trim() === String(savedUrl || '').trim()) {
+            return false
+          }
+          try {
+            return new URL(nextUrl).origin !== new URL(String(savedUrl || '')).origin
+          } catch {
+            return true
+          }
+        }
+        const originChanged =
+          checkChangedOrigin(params.overrideConfig.baseUrl, store.settings.tts.baseUrl) ||
+          checkChangedOrigin(params.overrideConfig.customUrl, store.settings.tts.customUrl)
+        if (originChanged) {
+          effectiveOverrideKey = ''
+        }
+      }
       return ttsService.synthesize({
         config: mergedConfig,
         aiApiKey: aiStore.getApiKey(),
         text: params.text,
         lang: params.lang || 'US',
         rate: params.rate ?? 1,
-        overrideApiKey: params.overrideApiKey,
+        overrideApiKey: effectiveOverrideKey,
         skipCache: params.skipCache
       })
     }

@@ -359,12 +359,15 @@ export class LocalVocapDb {
       // Persist extracted Anki embedded human audio files under userData/local/media/<bookId>/
       const savedMediaNames = new Set<string>()
       if (parsed.mediaFiles && parsed.mediaFiles.size > 0) {
-        const bookMediaDir = path.join(this.getMediaRootDir(), String(bookId))
+        const bookMediaDir = path.resolve(this.getMediaRootDir(), String(bookId))
         fs.mkdirSync(bookMediaDir, { recursive: true })
         for (const [safeName, buf] of parsed.mediaFiles.entries()) {
           try {
-            fs.writeFileSync(path.join(bookMediaDir, safeName), buf)
-            savedMediaNames.add(safeName)
+            const cleanName = path.basename(safeName)
+            const destPath = path.resolve(bookMediaDir, cleanName)
+            if (!destPath.startsWith(bookMediaDir + path.sep)) continue
+            fs.writeFileSync(destPath, buf)
+            savedMediaNames.add(cleanName)
           } catch {
             // ignore individual media write error
           }
@@ -729,10 +732,10 @@ export class LocalVocapDb {
     const prevCard = prev ? this.hydrateFsrsFromRow(prev) : null
     const outcome = scheduleFsrs(prevCard, mark, desiredRetention, now)
     const wasGraduatedBefore = !!(prev?.learned_at && Number(prev.learned_at) > 0)
-    const nextLearnedAt = outcome.graduated
-      ? now
-      : prev?.learned_at
-        ? Number(prev.learned_at)
+    const nextLearnedAt = wasGraduatedBefore
+      ? Number(prev!.learned_at)
+      : outcome.graduated
+        ? now
         : null
 
     db.prepare(
@@ -1349,7 +1352,7 @@ export class LocalVocapDb {
            learned_at = excluded.learned_at,
            next_review_ymd = excluded.next_review_ymd,
            review_count = excluded.review_count,
-           fav = MAX(progress.fav, excluded.fav),
+           fav = excluded.fav,
            updated_at = excluded.updated_at,
            fsrs_state = excluded.fsrs_state,
            stability = excluded.stability,

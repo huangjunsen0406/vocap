@@ -93,13 +93,19 @@ export function extractDbFromZip(zipBuf: Buffer): Buffer {
   const lhNameLen = zipBuf.readUInt16LE(lh + 26)
   const lhExtraLen = zipBuf.readUInt16LE(lh + 28)
   const dataStart = lh + 30 + lhNameLen + lhExtraLen
+  if (dataStart > zipBuf.length || dataStart + target.compSize > zipBuf.length) {
+    throw new Error('Invalid ZIP entry bounds')
+  }
   const compressed = zipBuf.subarray(dataStart, dataStart + target.compSize)
 
   if (target.method === 0) {
+    if (compressed.length > 128 * 1024 * 1024) {
+      throw new Error('ZIP entry exceeds maximum allowed size')
+    }
     return Buffer.from(compressed)
   }
   if (target.method === 8) {
-    return zlib.inflateRawSync(compressed)
+    return zlib.inflateRawSync(compressed, { maxOutputLength: 128 * 1024 * 1024 })
   }
   throw new Error(`Unsupported ZIP compression method: ${target.method}`)
 }

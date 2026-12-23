@@ -58,6 +58,10 @@ import {
   skipAppUpdate
 } from './updateService'
 import { exportWorksheetPdf } from './pdfExport'
+import {
+  configureMacKeychainPolicyBeforeReady,
+  migrateLegacyMacKeychainSecrets
+} from './secretStorage'
 
 // Keep userData path consistent ('vocap') across platforms while displaying 'Vocap' in OS menus, Dock, and Force Quit
 const hasCustomUserData = process.argv.some((a) => a.startsWith('--user-data-dir'))
@@ -65,11 +69,13 @@ if (!hasCustomUserData) {
   app.setPath('userData', path.join(app.getPath('appData'), 'vocap'))
 }
 app.setName('Vocap')
+configureMacKeychainPolicyBeforeReady()
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('enable-transparent-visuals')
 }
 
-const gotSingleInstanceLock = process.env.SNAP ? true : app.requestSingleInstanceLock()
+const isHeadlessSnap = !app.isPackaged && Boolean(process.env.SNAP)
+const gotSingleInstanceLock = isHeadlessSnap ? true : app.requestSingleInstanceLock()
 if (!gotSingleInstanceLock) {
   app.quit()
 }
@@ -115,6 +121,26 @@ const MARK_SCHEDULE: Record<WordMark, number> = {
 let win: BrowserWindow | null = null
 let tray: Tray | null = null
 let isQuitting = false
+let quitDurationFlushed = false
+const approvedImportPaths = new Set<string>()
+
+function isSafeExternalUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false
+  try {
+    const u = new URL(raw.trim())
+    return u.protocol === 'https:' || u.protocol === 'http:' || u.protocol === 'mailto:'
+  } catch {
+    return false
+  }
+}
+
+function sameOriginUrl(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin
+  } catch {
+    return false
+  }
+}
 
 const store = new VocapStore()
 const aiStore = new VocapAiStore()
@@ -184,8 +210,9 @@ function ymdPlus(days: number): string {
 }
 
 function createClient(): LexisClient {
+  const clientUid = store.session?.uid || ''
   const onOverwrite = (sec: { token: string; secret: string }): void => {
-    if (store.session) {
+    if (store.session && clientUid && store.session.uid === clientUid) {
       store.session.token = sec.token
       store.session.secret = sec.secret
       store.saveSession()
@@ -755,6 +782,7 @@ async function fetchAllProcessDiff(): Promise<{
   latestBookId: number
 }> {
   if (!store.session) return { diff: [], latestBookId: 0 }
+  await flushPendingProcess()
   try {
     const c = createClient()
     const r = await c.pullProcess('')
@@ -782,9 +810,15 @@ async function fetchAllProcessDiff(): Promise<{
   }
 }
 
-function applyLearnedDiff(diff: Array<Record<string, unknown>>, syncTime?: string): number {
+function applyLearnedDiff(
+  diff: Array<Record<string, unknown>>,
+  syncTime?: string,
+  isFullPull = false
+): number {
   const bookId = String(store.progress.bookId || '')
   const isNewWordBook = store.progress.bookCode === 'V3_NEW_WORD'
+  const pendingMap = store.progress.pendingProcess || {}
+  const seenKeys = new Set<string>()
   let applied = 0
   for (const d of diff) {
     const st = Number(d.st)
@@ -792,6 +826,7 @@ function applyLearnedDiff(diff: Array<Record<string, unknown>>, syncTime?: strin
     const bi = d.bi
     if (st >= 3 && wi && (isNewWordBook || !bi || !bookId || String(bi) === bookId)) {
       const key = String(wi)
+      seenKeys.add(key)
       const lt = typeof d.lt === 'string' && /^\d{14}$/.test(d.lt) ? d.lt : undefined
       const utMs = parseServerTime(d.ut, d.lt)
       const firstAt = (lt ? parseCompactLt(lt) : null) ?? utMs
@@ -805,8 +840,11 @@ function applyLearnedDiff(diff: Array<Record<string, unknown>>, syncTime?: strin
       const zu = typeof d.zu === 'string' && d.zu.trim() ? d.zu.trim() : undefined
 
       const prev = store.progress.learned[key]
-      const prevLatest = prev ? Math.max(prev.reviewedAt || 0, prev.at || 0) : 0
-      const serverIsNewer = !prev || utMs >= prevLatest
+      // Only defer to local optimistic values while this word is still queued in pendingProcess.
+      // Otherwise, server pullProcess is the source of truth (prevents dropped uploads from
+      // permanently diverging PC vs mobile review/learn queues).
+      const hasPendingLocal = Boolean(pendingMap[key])
+      const useServerFields = !hasPendingLocal || !prev
       // Keep `at` as first-learned timestamp so reviewing due words never inflates today's new-word count.
       const at = lt ? firstAt : prev && prev.at > 0 ? Math.min(prev.at, firstAt) : firstAt
       const reviewedAt =
@@ -817,20 +855,31 @@ function applyLearnedDiff(diff: Array<Record<string, unknown>>, syncTime?: strin
         ...(prev || {}),
         at,
         mark: resolvedMark,
-        rd: serverIsNewer ? (rd ?? prev?.rd) : (prev?.rd ?? rd),
-        st
+        rd: useServerFields ? (rd ?? prev?.rd) : (prev?.rd ?? rd),
+        st: useServerFields ? st : (prev?.st ?? st)
       }
       if (reviewedAt) merged.reviewedAt = reviewedAt
       if (lt || prev?.lt) merged.lt = lt ?? prev?.lt
-      const nextPr = serverIsNewer ? (pr ?? prev?.pr) : (prev?.pr ?? pr)
-      const nextDu = serverIsNewer ? (du ?? prev?.du) : (prev?.du ?? du)
-      const nextEf = serverIsNewer ? (ef ?? prev?.ef) : (prev?.ef ?? ef)
+      const nextPr = useServerFields ? (pr ?? prev?.pr) : (prev?.pr ?? pr)
+      const nextDu = useServerFields ? (du ?? prev?.du) : (prev?.du ?? du)
+      const nextEf = useServerFields ? (ef ?? prev?.ef) : (prev?.ef ?? ef)
       if (nextPr !== undefined) merged.pr = nextPr
       if (nextDu !== undefined) merged.du = nextDu
       if (nextEf !== undefined) merged.ef = nextEf
       if (zu || prev?.zu) merged.zu = zu ?? prev?.zu
       store.progress.learned[key] = merged
       applied += 1
+    }
+  }
+  // On a full cloud pull (with cloudWriteSync enabled), prune phantom local entries in the active
+  // book that were never persisted on the server and are not awaiting upload in pendingProcess.
+  if (isFullPull && !isNewWordBook && store.settings.cloudWriteSync && diff.length > 0) {
+    for (const key of Object.keys(store.progress.learned)) {
+      if (seenKeys.has(key) || pendingMap[key]) continue
+      const numId = Number(key)
+      if (Number.isFinite(numId) && assets?.getWord(numId)) {
+        delete store.progress.learned[key]
+      }
     }
   }
   if (syncTime) {
@@ -939,8 +988,8 @@ async function ensureNewWordZpks(): Promise<void> {
   try {
     const c = createClient()
     let updated = false
-    for (let i = 0; i < missing.length; i += 40) {
-      const batch = missing.slice(i, i + 40)
+    for (let i = 0; i < missing.length; i += 8) {
+      const batch = missing.slice(i, i + 8)
       const r = await c.zpksByWords(batch.map((e) => e.wd.toLowerCase()))
       if (r.rc !== 200 || !r.zpks.length) continue
       const byWord = new Map<string, string>()
@@ -1052,7 +1101,7 @@ async function switchToWordbook(
       }
     }
     if (preloadedProcess && preloadedProcess.diff.length > 0) {
-      applyLearnedDiff(preloadedProcess.diff, preloadedProcess.syncTime)
+      applyLearnedDiff(preloadedProcess.diff, preloadedProcess.syncTime, true)
       await pullPlan(true)
     } else {
       await pullPlan(false)
@@ -1123,7 +1172,7 @@ async function syncAccountActiveBook(forceRedetect = false): Promise<void> {
         assets.getBookMeta().bookId === picked.id
       if (alreadySame) {
         if (proc.diff.length > 0) {
-          applyLearnedDiff(proc.diff, proc.syncTime)
+          applyLearnedDiff(proc.diff, proc.syncTime, true)
           await pullPlan(true)
         } else {
           await pullPlan(false)
@@ -1153,6 +1202,7 @@ async function syncAccountActiveBook(forceRedetect = false): Promise<void> {
 // ---------------- Sync operations ----------------
 async function pullLearned(): Promise<{ ok: boolean; count?: number }> {
   if (!store.session || !store.progress.bookCode) return { ok: false }
+  await flushPendingProcess()
   try {
     const c = createClient()
     const r = await c.pullProcess(store.progress.bookCode)
@@ -1161,7 +1211,8 @@ async function pullLearned(): Promise<{ ok: boolean; count?: number }> {
     }
     applyLearnedDiff(
       r.body.diff,
-      typeof r.body.sync_time === 'string' ? r.body.sync_time : undefined
+      typeof r.body.sync_time === 'string' ? r.body.sync_time : undefined,
+      true
     )
     return { ok: true, count: r.body.diff.length }
   } catch {
@@ -1438,17 +1489,103 @@ function buildCloudProcessUpdate(
   return { record, payload, days, intervalLabel: `${days}天`, isReview }
 }
 
-async function pushProcess(payload: Record<string, unknown>): Promise<void> {
+let processFlushPromise: Promise<void> | null = null
+let processFlushTimer: NodeJS.Timeout | null = null
+let processRetryDelayMs = 3000
+
+function clearProcessFlushTimer(): void {
+  if (processFlushTimer) {
+    clearTimeout(processFlushTimer)
+    processFlushTimer = null
+  }
+}
+
+function scheduleProcessFlush(delayMs = 450): void {
+  clearProcessFlushTimer()
+  processFlushTimer = setTimeout(() => {
+    processFlushTimer = null
+    void flushPendingProcess()
+  }, delayMs)
+}
+
+function enqueueProcessUpload(wordId: number, payload: Record<string, unknown>): void {
   if (!store.session || !store.settings.cloudWriteSync || !store.progress.bookCode) return
-  try {
-    const c = createClient()
-    const r = await c.uploadProcess([payload], store.progress.bookCode, store.progress.lastSync)
-    if (r.rc === 200 && typeof r.body?.sync_time === 'string') {
-      store.progress.lastSync = r.body.sync_time
-      store.saveProgress()
+  if (!store.progress.pendingProcess) {
+    store.progress.pendingProcess = {}
+  }
+  store.progress.pendingProcess[String(wordId)] = payload
+  scheduleProcessFlush(450)
+}
+
+// Serialized, durable batch uploader: prevents concurrent 30134 ("数据同步中") collisions
+// when marking words rapidly (e.g. 650ms auto-advance in Quiz mode) and retries failed batches.
+async function flushPendingProcess(): Promise<void> {
+  if (processFlushPromise) return processFlushPromise
+  if (!store.session || !store.settings.cloudWriteSync || !store.progress.bookCode) return
+
+  const task = (async (): Promise<void> => {
+    clearProcessFlushTimer()
+    const startUid = store.session?.uid
+    while (store.session && store.session.uid === startUid && store.settings.cloudWriteSync) {
+      const pending = store.progress.pendingProcess
+      if (!pending) break
+      const keys = Object.keys(pending)
+      if (!keys.length) break
+
+      const batchKeys = keys.slice(0, 20)
+      const batchPayloads: Array<Record<string, unknown>> = []
+      const sentUtByKey = new Map<string, unknown>()
+      for (const k of batchKeys) {
+        const rec = pending[k]
+        if (!rec) continue
+        batchPayloads.push(rec)
+        sentUtByKey.set(k, rec.ut)
+      }
+      if (!batchPayloads.length) break
+
+      try {
+        const c = createClient()
+        const r = await c.uploadProcess(
+          batchPayloads,
+          store.progress.bookCode,
+          store.progress.lastSync
+        )
+        if (r.rc === 200) {
+          if (store.session?.uid !== startUid) break
+          const curPending = store.progress.pendingProcess || {}
+          for (const [k, sentUt] of sentUtByKey.entries()) {
+            if (curPending[k] && curPending[k].ut === sentUt) {
+              delete curPending[k]
+            }
+          }
+          if (typeof r.body?.sync_time === 'string') {
+            store.progress.lastSync = r.body.sync_time
+          }
+          store.saveProgress()
+          processRetryDelayMs = 3000
+          continue
+        }
+        // Server returned non-200 (e.g. persistent 30134): keep queued and retry with backoff
+        const wait = processRetryDelayMs
+        processRetryDelayMs = Math.min(30_000, processRetryDelayMs * 2)
+        scheduleProcessFlush(wait)
+        break
+      } catch {
+        const wait = processRetryDelayMs
+        processRetryDelayMs = Math.min(30_000, processRetryDelayMs * 2)
+        scheduleProcessFlush(wait)
+        break
+      }
     }
-  } catch {
-    // non-fatal sync error
+  })()
+
+  processFlushPromise = task
+  try {
+    await task
+  } finally {
+    if (processFlushPromise === task) {
+      processFlushPromise = null
+    }
   }
 }
 
@@ -1714,7 +1851,7 @@ function createWindow(): void {
       !overlayOpen &&
       !nativeDialogOpen &&
       !isDragging &&
-      !process.env.SNAP &&
+      !isHeadlessSnap &&
       !store.settings.hoverExpand &&
       !store.settings.passThrough
     ) {
@@ -1744,8 +1881,8 @@ function createWindow(): void {
       setIgnoreMouse(true)
     }
 
-    // Headless verification hooks (see docs/ARCHITECTURE.md)
-    if (process.env.EXPAND === '1') {
+    // Headless verification hooks (dev-only; disabled in packaged builds)
+    if (!app.isPackaged && process.env.EXPAND === '1') {
       setTimeout(() => {
         if (!win || win.isDestroyed()) return
         setIgnoreMouse(false)
@@ -1754,7 +1891,7 @@ function createWindow(): void {
       }, 700)
     }
 
-    if (process.env.SNAP) {
+    if (isHeadlessSnap) {
       setTimeout(
         async () => {
           try {
@@ -1783,7 +1920,9 @@ function createWindow(): void {
   })
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url)
+    if (isSafeExternalUrl(url)) {
+      void shell.openExternal(url)
+    }
     return { action: 'deny' }
   })
 }
@@ -2261,7 +2400,8 @@ function registerIpc(): void {
           headers: {
             Referer: 'https://app.bbdc.cn',
             'User-Agent': 'okhttp/4.12.0 bbdc/5.11.10'
-          }
+          },
+          signal: AbortSignal.timeout(15_000)
         })
         if (!res.ok) return null
         const buf = Buffer.from(await res.arrayBuffer())
@@ -2426,7 +2566,7 @@ function registerIpc(): void {
       } else {
         sessionNewMarks += 1
       }
-      void pushProcess(payload)
+      enqueueProcessUpload(id, payload)
       store.saveProgress()
       return {
         mark,
@@ -2639,52 +2779,61 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('login-send', async (_e, phone: string) => {
-    const c = new LexisClient({
-      udid: store.session?.udid || store.deviceIdentity.udid,
-      device: store.session?.device || store.deviceIdentity.device
-    })
-    const r = await c.sendLoginCode(phone)
-    return { rc: r.result_code, msg: r.error_body?.user_msg || '' }
+    try {
+      const c = new LexisClient({
+        udid: store.session?.udid || store.deviceIdentity.udid,
+        device: store.session?.device || store.deviceIdentity.device
+      })
+      const r = await c.sendLoginCode(phone)
+      return { rc: r.result_code, msg: r.error_body?.user_msg || '' }
+    } catch (err) {
+      return { rc: -1, msg: err instanceof Error ? err.message : '发送验证码失败，请检查网络' }
+    }
   })
 
   ipcMain.handle('login-verify', async (_e, { phone, code }: { phone: string; code: string }) => {
-    const c = new LexisClient({
-      udid: store.session?.udid || store.deviceIdentity.udid,
-      device: store.session?.device || store.deviceIdentity.device
-    })
-    const r = await c.loginBySms(phone, code)
-    if (r.result_code !== 200) {
-      return { ok: false, msg: r.error_body?.user_msg || `rc ${r.result_code}` }
-    }
-    const sec = r.v3_security || {}
-    let body: {
-      user_id?: string | number
-      user_info?: { id?: string | number; nickname?: string; phone?: string }
-      userInfo?: { id?: string | number; nickname?: string; phone?: string }
-    } = {}
     try {
-      body = c.decode(r)
-    } catch {
-      // ignore decode error
+      const c = new LexisClient({
+        udid: store.session?.udid || store.deviceIdentity.udid,
+        device: store.session?.device || store.deviceIdentity.device
+      })
+      const r = await c.loginBySms(phone, code)
+      if (r.result_code !== 200) {
+        return { ok: false, msg: r.error_body?.user_msg || `rc ${r.result_code}` }
+      }
+      const sec = r.v3_security || {}
+      let body: {
+        user_id?: string | number
+        user_info?: { id?: string | number; nickname?: string; phone?: string }
+        userInfo?: { id?: string | number; nickname?: string; phone?: string }
+      } = {}
+      try {
+        body = c.decode(r)
+      } catch {
+        // ignore decode error
+      }
+      const ui = body.user_info || body.userInfo || {}
+      store.session = {
+        token: sec.token || '',
+        secret: sec.secret || '',
+        uid: String(ui.id || body.user_id || ''),
+        phone,
+        nick: ui.nickname || ui.phone || '',
+        udid: c.udid,
+        device: c.device,
+        at: new Date().toISOString()
+      }
+      store.saveSession()
+      overviewCache = null
+      await Promise.allSettled([syncAccountActiveBook(true), pullDashboard()])
+      return { ok: true, session: store.getPublicSession() }
+    } catch (err) {
+      return { ok: false, msg: err instanceof Error ? err.message : '登录请求失败，请检查网络' }
     }
-    const ui = body.user_info || body.userInfo || {}
-    store.session = {
-      token: sec.token || '',
-      secret: sec.secret || '',
-      uid: String(ui.id || body.user_id || ''),
-      phone,
-      nick: ui.nickname || ui.phone || '',
-      udid: c.udid,
-      device: c.device,
-      at: new Date().toISOString()
-    }
-    store.saveSession()
-    overviewCache = null
-    await Promise.allSettled([syncAccountActiveBook(true), pullDashboard()])
-    return { ok: true, session: store.getPublicSession() }
   })
 
   ipcMain.handle('logout', () => {
+    clearProcessFlushTimer()
     store.session = null
     store.plan = null
     store.dashboard = null
@@ -2694,7 +2843,8 @@ function registerIpc(): void {
       learned: {},
       favs: {},
       cloudNewWords: {},
-      cloudNewWordsSyncTime: '1999-01-01 01:01:01'
+      cloudNewWordsSyncTime: '1999-01-01 01:01:01',
+      pendingProcess: {}
     }
     overviewCache = null
     assets.clearActiveBook()
@@ -2800,7 +2950,10 @@ function registerIpc(): void {
     menu.popup({ window: win })
   })
 
-  ipcMain.handle('open-external', (_e, url: string) => shell.openExternal(url))
+  ipcMain.handle('open-external', (_e, url: string) => {
+    if (!isSafeExternalUrl(url)) return
+    return shell.openExternal(url)
+  })
 
   // Extended v3 & local-provider IPC channels
   ipcMain.handle('get-dashboard', () =>
@@ -2905,6 +3058,7 @@ function registerIpc(): void {
     if (!store.session) return { ok: false, error: '未登录，仅保存在本地' }
     if (!store.settings.cloudWriteSync) return { ok: false, error: '已关闭云端写回同步' }
     try {
+      await flushPendingProcess()
       const c = createClient()
       const now = new Date()
       const date = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`
@@ -3047,13 +3201,23 @@ function registerIpc(): void {
     if (res.canceled || !res.filePaths?.length) {
       return { ok: true, canceled: true }
     }
-    return localProvider.previewImport({ filePath: res.filePaths[0] })
+    const picked = path.resolve(res.filePaths[0])
+    approvedImportPaths.add(picked)
+    return localProvider.previewImport({ filePath: picked })
   })
 
   ipcMain.handle(
     'local-preview-import',
-    (_e, params: { filePath?: string; rawText?: string; fileName?: string }) =>
-      localProvider.previewImport(params)
+    (_e, params: { filePath?: string; rawText?: string; fileName?: string }) => {
+      if (params?.filePath) {
+        const resolved = path.resolve(params.filePath)
+        if (!approvedImportPaths.has(resolved)) {
+          return { ok: false, error: '请通过「选择文件」对话框选取本地词库文件' }
+        }
+        return localProvider.previewImport({ ...params, filePath: resolved })
+      }
+      return localProvider.previewImport(params)
+    }
   )
 
   ipcMain.handle(
@@ -3068,7 +3232,15 @@ function registerIpc(): void {
         desc?: string
       }
     ) => {
-      const r = localProvider.importWordbook(params)
+      let safeParams = params
+      if (params?.filePath) {
+        const resolved = path.resolve(params.filePath)
+        if (!approvedImportPaths.has(resolved)) {
+          return { ok: false, error: '请通过「选择文件」对话框选取本地词库文件' }
+        }
+        safeParams = { ...params, filePath: resolved }
+      }
+      const r = localProvider.importWordbook(safeParams)
       if (!r.ok) return { ok: false, error: r.error || '导入失败' }
       if (store.settings.dataSource !== 'local') {
         store.settings.dataSource = 'local'
@@ -3314,7 +3486,13 @@ function registerIpc(): void {
         ...(override?.webdavUrl !== undefined ? { webdavUrl: override.webdavUrl } : {}),
         ...(override?.webdavUser !== undefined ? { webdavUser: override.webdavUser } : {})
       }
-      return localSync.testWebdav(cfg, override?.password)
+      const urlChanged =
+        override?.webdavUrl !== undefined &&
+        !sameOriginUrl(override.webdavUrl, store.settings.localSync.webdavUrl)
+      // Never forward the saved WebDAV password to a different origin unless caller provided it explicitly
+      const effectivePassword =
+        override?.password !== undefined ? override.password : urlChanged ? '' : undefined
+      return localSync.testWebdav(cfg, effectivePassword)
     }
   )
   ipcMain.handle('local-sync-now', async () => {
@@ -3500,12 +3678,42 @@ app.on('activate', () => {
   }
 })
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
   isQuitting = true
+  const hasPendingProcess =
+    !isLocalMode() &&
+    Boolean(store.session) &&
+    store.settings.cloudWriteSync &&
+    Object.keys(store.progress.pendingProcess || {}).length > 0
+  const hasPendingDuration =
+    !isLocalMode() && Boolean(store.session) && store.settings.cloudWriteSync && activeMs > 5000
+
+  if (!quitDurationFlushed && (hasPendingProcess || hasPendingDuration)) {
+    quitDurationFlushed = true
+    event.preventDefault()
+    const tasks: Array<Promise<unknown>> = []
+    if (hasPendingProcess) {
+      tasks.push(flushPendingProcess().catch(() => {}))
+    }
+    if (hasPendingDuration) {
+      const msToPush = activeMs
+      const since = activeSince || Date.now() - activeMs
+      activeMs = 0
+      activeSince = 0
+      tasks.push(pushDuration(msToPush, since).catch(() => {}))
+    }
+    Promise.race([
+      Promise.allSettled(tasks),
+      new Promise<void>((resolve) => setTimeout(resolve, 2500))
+    ]).finally(() => {
+      app.quit()
+    })
+  }
 })
 
 app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return
+  migrateLegacyMacKeychainSecrets()
   store.load()
   applyNativeSkin()
   assets = new VocapAssets((patches) => {
@@ -3565,7 +3773,7 @@ app.whenReady().then(() => {
   })
 
   // Silent non-intrusive update check (6s after startup, cached for 12h)
-  if (store.settings.checkUpdates !== false && !process.env.SNAP) {
+  if (store.settings.checkUpdates !== false && !isHeadlessSnap) {
     setTimeout(() => {
       void checkGitHubUpdate(false).then((info) => {
         if (info) {
@@ -3623,7 +3831,7 @@ app.whenReady().then(() => {
         setCollapsed(false)
         enterAt = 0
       }
-    } else if (!collapsed && !inside && !overlayOpen && !nativeDialogOpen && !process.env.SNAP) {
+    } else if (!collapsed && !inside && !overlayOpen && !nativeDialogOpen && !isHeadlessSnap) {
       enterAt = 0
       if (!leaveAt) {
         leaveAt = Date.now()
@@ -3642,9 +3850,10 @@ app.whenReady().then(() => {
   setInterval(() => {
     if (!win || win.isDestroyed()) return
     const wantHide = store.settings.autoHideFullscreen && displayLooksFullscreen() && !hideByBoss
+    const hiddenForMenuBar = collapsed && shouldHideCapsuleInMenuBar()
     if (wantHide && win.isVisible()) {
       win.hide()
-    } else if (!wantHide && !hideByBoss && !win.isVisible()) {
+    } else if (!wantHide && !hideByBoss && !hiddenForMenuBar && !win.isVisible()) {
       win.showInactive()
       keepTopmost()
     }
