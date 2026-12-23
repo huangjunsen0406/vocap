@@ -24,7 +24,7 @@ _An always-on-top transparent floating vocabulary capsule for macOS, Windows, an
   <tr>
     <td align="center" width="33%">
       <img src="docs/screenshots/learning-card.png" alt="学习卡与移动端键位" width="260" /><br />
-      <sub><b>学习卡 & 移动端键位</b><br />浏览/回忆/四选一、点词查词、动态快捷键角标</sub>
+      <sub><b>学习卡 & 移动端键位</b><br />浏览/回忆/选义/拼写、构词词根树、点词查词</sub>
     </td>
     <td align="center" width="33%">
       <img src="docs/screenshots/ai-word-lab.png" alt="AI 词条深度精讲" width="260" /><br />
@@ -76,7 +76,7 @@ _An always-on-top transparent floating vocabulary capsule for macOS, Windows, an
 | 模块                 | 核心亮点                                                                                                                                 |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | **无痕悬浮桌面**     | 透明置顶自适应胶囊、3 套皮肤（深色 / 浅色清透 / 钉钉浅色）、四边自由缩放、macOS 顶部菜单栏显词、微复习呼吸灯、老板键与防截屏             |
-| **四模式学习卡**     | 浏览 / 回忆 / 四选一 / 随手拼盲打（含例句挖空）、点词秒查 & `⌘⇧E` 全局查词入本、一键下载 77 万词条离线 ECDICT 词典                       |
+| **四模式学习卡**     | 浏览 / 回忆 / 选义 / 随手拼盲打；一屏流式总览（搭配、例句、可视化构词拆分与词根树、三栏派生/近义/反义）、点词秒查 & 77 万词离线 ECDICT |
 | **双底座与离线满血** | 免登录纯本地模式、10 本开源词书按需下载、Tatoeba 双语真人例句、离线易混词、Anki `.apkg`（含真人音频）导入与 FSRS-5 间隔重复              |
 | **多端数据同步**     | 云端账号双向同步（支持到期复习队列与只读开关）；本地模式支持 WebDAV（坚果云 / Alist / Nextcloud）与 iCloud / OneDrive 文件夹同步         |
 | **随身听与复盘**     | 悬浮条随身听 + 双语桌面歌词条 + 全局媒体热键、随堂/单元听写、可打印 A4 PDF 默写纸、28 天打卡日历与 SVG 趋势图                            |
@@ -129,7 +129,7 @@ _An always-on-top transparent floating vocabulary capsule for macOS, Windows, an
 | `⌘⌥Space` / `←` / `→`  | 随身听全局媒体热键（可选开启，Win/Linux 为 `Ctrl+Alt+...`） |
 | `⌘,` / `⌘Q`            | 打开设置 / 退出 Vocap（Win/Linux 为 `Ctrl+,` / `Ctrl+Q`）   |
 | `Space`                | 揭晓答案 / 朗读当前词 / 随身听播停                          |
-| `1` `2` `3` `4`        | 标记「熟 / 认识 / 模糊 / 不认识」或四选一快选               |
+| `1` `2` `3` `4`        | 标记「熟 / 认识 / 模糊 / 不认识」或选义快选                 |
 | `←` / `→` / `Enter`    | 上一词 / 下一词                                             |
 | `S`                    | 收藏 / 取消收藏当前单词                                     |
 | `Esc`                  | 关闭弹层或收起随身听为悬浮条                                |
