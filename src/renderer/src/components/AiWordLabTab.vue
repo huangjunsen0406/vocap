@@ -152,19 +152,19 @@ async function generateNote(force = false): Promise<void> {
       confuse: plainConfuse,
       force
     })
-    if (props.word.w !== targetWord) return
+    if (props.word.w !== targetWord || noteStream.activeRequestId.value !== reqId) return
     if (res.ok && res.note) {
       note.value = res.note
       noteStream.text.value = res.note.raw
-      noteStream.finish()
+      noteStream.finish(undefined, reqId)
     } else if (res.error && res.error !== '已取消') {
-      noteStream.finish(res.error)
+      noteStream.finish(res.error, reqId)
     } else {
-      noteStream.finish()
+      noteStream.finish(undefined, reqId)
     }
   } catch (err) {
-    if (props.word.w !== targetWord) return
-    noteStream.finish(err instanceof Error ? err.message : String(err))
+    if (props.word.w !== targetWord || noteStream.activeRequestId.value !== reqId) return
+    noteStream.finish(err instanceof Error ? err.message : String(err), reqId)
   }
 }
 
@@ -188,19 +188,19 @@ async function submitSentence(): Promise<void> {
       senses: plainSenses,
       sentence: clean
     })
-    if (props.word.w !== targetWord) return
+    if (props.word.w !== targetWord || sentStream.activeRequestId.value !== reqId) return
     if (res.ok && res.feedback) {
       lastFeedback.value = res.feedback
       sentStream.text.value = res.feedback
-      sentStream.finish()
+      sentStream.finish(undefined, reqId)
     } else if (res.error && res.error !== '已取消') {
-      sentStream.finish(res.error)
+      sentStream.finish(res.error, reqId)
     } else {
-      sentStream.finish()
+      sentStream.finish(undefined, reqId)
     }
   } catch (err) {
-    if (props.word.w !== targetWord) return
-    sentStream.finish(err instanceof Error ? err.message : String(err))
+    if (props.word.w !== targetWord || sentStream.activeRequestId.value !== reqId) return
+    sentStream.finish(err instanceof Error ? err.message : String(err), reqId)
   }
 }
 

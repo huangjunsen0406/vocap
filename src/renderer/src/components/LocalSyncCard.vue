@@ -113,17 +113,30 @@ async function pickFolder(): Promise<void> {
 
 async function syncNow(): Promise<void> {
   if (syncing.value) return
-  if (mode.value === 'webdav') {
-    saveWebdavFields()
-    if (passwordInput.value.trim()) {
-      status.value = await window.api.localSyncSetPassword(passwordInput.value.trim())
-      passwordInput.value = ''
-    }
-  }
   syncing.value = true
   msg.value = '正在双向合并词书与 FSRS 进度…'
   isErr.value = false
   try {
+    if (mode.value === 'webdav') {
+      const nextLocalSync: LocalSyncConfig = {
+        ...props.config,
+        mode: 'webdav',
+        webdavUrl: webdavUrl.value.trim(),
+        webdavUser: webdavUser.value.trim(),
+        webdavFile: webdavFile.value.trim() || 'vocap-sync.json'
+      }
+      await window.api.saveSettings({ localSync: nextLocalSync })
+      emit('saveConfig', {
+        mode: 'webdav',
+        webdavUrl: nextLocalSync.webdavUrl,
+        webdavUser: nextLocalSync.webdavUser,
+        webdavFile: nextLocalSync.webdavFile
+      })
+      if (passwordInput.value.trim()) {
+        status.value = await window.api.localSyncSetPassword(passwordInput.value.trim())
+        passwordInput.value = ''
+      }
+    }
     const res = await window.api.localSyncNow()
     if (res.ok) {
       isErr.value = false

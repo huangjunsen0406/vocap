@@ -218,10 +218,14 @@ export function useLexisApp() {
     const startOfDay = new Date()
     startOfDay.setHours(0, 0, 0, 0)
     const startTs = startOfDay.getTime()
+    const cloudMode = state.value?.capabilities?.mode !== 'local'
     let count = 0
     for (const w of state.value?.words || []) {
       const rec = learned[String(w.id)]
-      if (rec && rec.at >= startTs) count++
+      if (!rec || rec.at < startTs) continue
+      // Official cloud app does not count directly mastered (st=9 / 标熟) words toward today's new-word quota.
+      if (cloudMode && rec.st === 9) continue
+      count++
     }
     return count
   })
@@ -328,30 +332,41 @@ export function useLexisApp() {
     }
   }
 
+  const detailPromises = new Map<number, Promise<WordDetail | null>>()
+  let markingWordId: number | null = null
+  let isUnmounted = false
+
   async function ensureDetail(id: number): Promise<WordDetail | null> {
+    if (id <= 0) return null
     if (detailMap[id] !== undefined) return detailMap[id]
-    if (detailLoading[id]) return null
+    const inFlight = detailPromises.get(id)
+    if (inFlight) return inFlight
     detailLoading[id] = true
-    try {
-      const d = await window.api.getDetail(id)
-      detailMap[id] = d || null
-      if (d) {
-        applyWordPatches([
-          {
-            id: d.id,
-            us: d.us,
-            uk: d.uk,
-            senses: d.senses
-          }
-        ])
+    const task = (async (): Promise<WordDetail | null> => {
+      try {
+        const d = await window.api.getDetail(id)
+        detailMap[id] = d || null
+        if (d) {
+          applyWordPatches([
+            {
+              id: d.id,
+              us: d.us,
+              uk: d.uk,
+              senses: d.senses
+            }
+          ])
+        }
+        return detailMap[id]
+      } catch {
+        detailMap[id] = null
+        return null
+      } finally {
+        detailLoading[id] = false
+        detailPromises.delete(id)
       }
-      return detailMap[id]
-    } catch {
-      detailMap[id] = null
-      return null
-    } finally {
-      detailLoading[id] = false
-    }
+    })()
+    detailPromises.set(id, task)
+    return task
   }
 
   function rebuildQueue(preserveCurrent = false): void {
@@ -617,11 +632,52 @@ export function useLexisApp() {
     lastRotateAt = Date.now()
   }
 
+  let autoReportedFinishKey = ''
+
+  function autoReportDailyFinishIfNeeded(): void {
+    if (!state.value) return
+    const now = new Date()
+    const p = (n: number): string => String(n).padStart(2, '0')
+    const dayKey = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}:${state.value.book.bookId || state.value.book.book}`
+    if (autoReportedFinishKey === dayKey) return
+    if (isLocalMode.value) {
+      autoReportedFinishKey = dayKey
+      void window.api
+        .finishDailyPlan(learnedTodayCount.value)
+        .then(() => refreshDashboard())
+        .catch(() => {})
+      return
+    }
+    if (!state.value.session || state.value.settings.cloudWriteSync === false) return
+    autoReportedFinishKey = dayKey
+    void window.api
+      .finishDailyPlan(learnedTodayCount.value)
+      .then((res) => {
+        if (res.ok) {
+          void refreshDashboard()
+        } else {
+          autoReportedFinishKey = ''
+        }
+      })
+      .catch(() => {
+        autoReportedFinishKey = ''
+      })
+  }
+
   async function markWord(mark: WordMark): Promise<void> {
     const w = currentWord.value
     if (!w || !state.value) return
-    const res = await window.api.mark(w.id, w.w, mark)
+    if (markingWordId !== null) return
+    markingWordId = w.id
+    let res: Awaited<ReturnType<typeof window.api.mark>>
+    try {
+      res = await window.api.mark(w.id, w.w, mark)
+    } finally {
+      markingWordId = null
+    }
+    if (!state.value) return
     state.value.progress = res.progress
+    if (currentWord.value?.id !== w.id) return
 
     if (isLocalMode.value) {
       const graduated = res.graduated ?? (mark === 'known' || mark === 'familiar')
@@ -649,7 +705,8 @@ export function useLexisApp() {
             return
           }
           dailyCompleted.value = true
-          showToast('今日复习与新学计划已完成！', 'success')
+          showToast('今日复习与新学计划已完成 🎉', 'success')
+          autoReportDailyFinishIfNeeded()
           rebuildQueue(false)
           return
         }
@@ -698,7 +755,13 @@ export function useLexisApp() {
           return
         }
         dailyCompleted.value = true
-        showToast('今日计划已完成！可在统计页上报打卡', 'success')
+        showToast(
+          state.value?.session && state.value?.settings.cloudWriteSync !== false
+            ? '今日计划已完成并自动同步 🎉'
+            : '今日计划已完成 🎉',
+          'success'
+        )
+        autoReportDailyFinishIfNeeded()
         rebuildQueue(false)
         return
       }
@@ -722,9 +785,11 @@ export function useLexisApp() {
       const res = await window.api.mark(w.id, w.w, 'familiar')
       if (state.value) state.value.progress = res.progress
     }
+    if (currentWord.value?.id !== w.id || !quiz.value) return
     quizAdvanceTimer = setTimeout(
       () => {
         quizAdvanceTimer = null
+        if (currentWord.value?.id !== w.id) return
         if (isCorrect && queueScope.value === 'daily') {
           const remaining = queue.value.filter((id) => id !== w.id)
           if (remaining.length > 0) {
@@ -734,6 +799,15 @@ export function useLexisApp() {
             return
           }
           dailyCompleted.value = true
+          showToast(
+            !isLocalMode.value &&
+              state.value?.session &&
+              state.value?.settings.cloudWriteSync !== false
+              ? '今日计划已完成并自动同步 🎉'
+              : '今日计划已完成 🎉',
+            'success'
+          )
+          autoReportDailyFinishIfNeeded()
           rebuildQueue(false)
           return
         }
@@ -911,7 +985,8 @@ export function useLexisApp() {
       ...(partial.dictation ? { dictation: { ...nextSettings.dictation } } : {}),
       ...(partial.ai ? { ai: { ...nextSettings.ai } } : {}),
       ...(partial.tts ? { tts: { ...nextSettings.tts } } : {}),
-      ...(partial.keybindings ? { keybindings: { ...nextSettings.keybindings } } : {})
+      ...(partial.keybindings ? { keybindings: { ...nextSettings.keybindings } } : {}),
+      ...(partial.localSync ? { localSync: { ...nextSettings.localSync } } : {})
     }
     const updated = await window.api.saveSettings(payload)
     // Only commit returned state if no newer local update has happened in the meantime
@@ -952,6 +1027,7 @@ export function useLexisApp() {
   }
 
   function clearDetailCache(): void {
+    detailPromises.clear()
     for (const k of Object.keys(detailMap)) {
       delete detailMap[Number(k)]
     }
@@ -995,6 +1071,8 @@ export function useLexisApp() {
   }
 
   async function switchLocalWordbook(bookId: number): Promise<boolean> {
+    if (walkman.active.value) walkman.stopAndExit()
+    audio.stop()
     const res = await window.api.localSwitchWordbook(bookId)
     if (res.ok && res.state) {
       applyStateSnapshot(res.state, false)
@@ -1006,6 +1084,8 @@ export function useLexisApp() {
   }
 
   async function deleteLocalWordbook(bookId: number): Promise<boolean> {
+    if (walkman.active.value) walkman.stopAndExit()
+    audio.stop()
     const res = await window.api.localDeleteWordbook(bookId)
     if (res.ok && res.state) {
       applyStateSnapshot(res.state, false)
@@ -1113,6 +1193,8 @@ export function useLexisApp() {
       return
     }
     switchingBookId.value = book.id
+    if (walkman.active.value) walkman.stopAndExit()
+    audio.stop()
     showToast(book.code === 'V3_NEW_WORD' ? '正在同步云端生词本…' : `正在下载词书「${book.name}」…`)
     try {
       const res = await window.api.switchWordbook({
@@ -1122,10 +1204,7 @@ export function useLexisApp() {
         version: book.version || 1
       })
       if (res.ok && res.state) {
-        state.value = res.state
-        extraDailyBonus.value = 0
-        rebuildQueue(false)
-        prefetchUpcoming(10)
+        applyStateSnapshot(res.state, false)
         showToast(`已切换词书：${book.name}（${res.state.words.length} 词）`, 'success')
       } else {
         showToast(`切换失败：${res.error || '请稍后重试'}`, 'error')
@@ -1136,10 +1215,11 @@ export function useLexisApp() {
   }
 
   async function logout(): Promise<void> {
+    if (walkman.active.value) walkman.stopAndExit()
+    audio.stop()
     await window.api.logout()
-    state.value = await window.api.getState()
-    extraDailyBonus.value = 0
-    rebuildQueue(false)
+    const fresh = await window.api.getState()
+    applyStateSnapshot(fresh, false)
     showToast('已退出登录')
   }
 
@@ -1147,10 +1227,7 @@ export function useLexisApp() {
     if (!state.value) return
     state.value.session = session
     const fresh = await window.api.getState()
-    state.value = fresh
-    extraDailyBonus.value = 0
-    rebuildQueue(false)
-    prefetchUpcoming(10)
+    applyStateSnapshot(fresh, false)
     if (fresh.book?.name && fresh.words.length > 0) {
       closeDrawer()
       showToast(`已同步在学词书：${fresh.book.name}（${fresh.words.length} 词）`, 'success')
@@ -1389,6 +1466,7 @@ export function useLexisApp() {
       collapsed.value = v
       if (v) {
         activeDrawer.value = 'none'
+        drawerStack.value = []
         if (state.value?.settings.passThrough) {
           void window.api.wantMouse(false)
         }
@@ -1461,7 +1539,9 @@ export function useLexisApp() {
       if (partial && Object.keys(partial).length) void saveSettings(partial)
     })
 
-    state.value = await window.api.getState()
+    const initial = await window.api.getState()
+    if (isUnmounted) return
+    state.value = initial
     if (typeof state.value.collapsed === 'boolean') {
       collapsed.value = state.value.collapsed
     }
@@ -1503,6 +1583,7 @@ export function useLexisApp() {
   })
 
   onUnmounted(() => {
+    isUnmounted = true
     offInit?.()
     offWordsUpdated?.()
     offCollapsed?.()

@@ -39,7 +39,8 @@ export function useAiStream(kind: AiStreamKind) {
     return id
   }
 
-  function finish(finalError?: string): void {
+  function finish(finalError?: string, requestId?: string): void {
+    if (requestId && activeRequestId.value !== requestId) return
     streaming.value = false
     if (finalError) error.value = finalError
   }

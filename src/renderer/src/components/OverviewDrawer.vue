@@ -101,17 +101,19 @@ async function generateCoachReport(): Promise<void> {
       weakWords: plainWeak,
       favCount: props.favCount ?? 0
     })
+    if (coachStream.activeRequestId.value !== reqId) return
     if (res.ok && res.report) {
       coachReport.value = res.report
       coachStream.text.value = res.report.raw
-      coachStream.finish()
+      coachStream.finish(undefined, reqId)
     } else if (res.error && res.error !== '已取消') {
-      coachStream.finish(res.error)
+      coachStream.finish(res.error, reqId)
     } else {
-      coachStream.finish()
+      coachStream.finish(undefined, reqId)
     }
   } catch (err) {
-    coachStream.finish(err instanceof Error ? err.message : String(err))
+    if (coachStream.activeRequestId.value !== reqId) return
+    coachStream.finish(err instanceof Error ? err.message : String(err), reqId)
   }
 }
 

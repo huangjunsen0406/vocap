@@ -47,6 +47,7 @@ watch(
 
 async function addToLocalNotebook(): Promise<void> {
   if (!props.lookedUp || saving.value) return
+  const targetQuery = props.lookedUp.query
   saving.value = true
   try {
     const res = await window.api.localAddWord({
@@ -55,20 +56,25 @@ async function addToLocalNotebook(): Promise<void> {
       uk: props.lookedUp.uk,
       senses: (props.lookedUp.senses || []).map((s) => ({ p: s.p || '', i: s.i || '' }))
     })
+    if (props.lookedUp?.query !== targetQuery) return
     if (res.ok) {
       savedState.value = res.added ? 'added' : 'exists'
     }
   } finally {
-    saving.value = false
+    if (props.lookedUp?.query === targetQuery) {
+      saving.value = false
+    }
   }
 }
 
 async function addToCloudNotebook(): Promise<void> {
   if (!props.lookedUp || cloudSaving.value) return
+  const targetQuery = props.lookedUp.query
   cloudSaving.value = true
   cloudErrorMsg.value = ''
   try {
     const res = await window.api.cloudAddNewWord(props.lookedUp.word || props.lookedUp.query)
+    if (props.lookedUp?.query !== targetQuery) return
     if (res.ok) {
       cloudSavedState.value = res.alreadyExists ? 'exists' : 'added'
     } else {
@@ -76,7 +82,9 @@ async function addToCloudNotebook(): Promise<void> {
       cloudErrorMsg.value = res.error || '加入失败'
     }
   } finally {
-    cloudSaving.value = false
+    if (props.lookedUp?.query === targetQuery) {
+      cloudSaving.value = false
+    }
   }
 }
 </script>
