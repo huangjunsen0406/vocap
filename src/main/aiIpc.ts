@@ -22,6 +22,7 @@ import {
   buildStoryMessages,
   buildWordNoteMessages,
   extractFamilyWords,
+  extractStructuredWordData,
   parseLookupExtractedWords,
   parseMarkdownSections,
   parseStoryOutput,
@@ -59,10 +60,19 @@ export function registerAiIpc(deps: AiIpcDeps): void {
       }
     ) => {
       const cfg = getRuntimeAiCfg()
+      const targetUrl = override?.baseUrl ?? cfg.baseUrl
+      let sameOrigin = true
+      if (override?.baseUrl !== undefined && override.baseUrl.trim() !== cfg.baseUrl.trim()) {
+        try {
+          sameOrigin = new URL(override.baseUrl).origin === new URL(cfg.baseUrl).origin
+        } catch {
+          sameOrigin = false
+        }
+      }
       return aiClient.testConnection({
-        baseUrl: override?.baseUrl ?? cfg.baseUrl,
+        baseUrl: targetUrl,
         model: override?.model ?? cfg.model,
-        apiKey: override?.apiKey !== undefined ? override.apiKey : cfg.apiKey,
+        apiKey: override?.apiKey !== undefined ? override.apiKey : sameOrigin ? cfg.apiKey : '',
         provider: override?.provider ?? cfg.provider
       })
     }
@@ -127,6 +137,7 @@ export function registerAiIpc(deps: AiIpcDeps): void {
         }
         const cleanedText = stripThinkingTags(res.text)
         const sections = parseMarkdownSections(cleanedText)
+        const structured = extractStructuredWordData(sections)
         const note: AiWordNote = {
           word: cleanWord,
           promptVersion: AI_WORD_NOTE_PROMPT_VERSION,
@@ -134,6 +145,7 @@ export function registerAiIpc(deps: AiIpcDeps): void {
           raw: cleanedText,
           sections,
           familyWords: extractFamilyWords(sections),
+          structured,
           savedSentences: existing?.savedSentences || [],
           updatedAt: Date.now()
         }

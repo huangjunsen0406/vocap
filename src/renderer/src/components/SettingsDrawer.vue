@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   ArrowUpRight,
   Cloud,
@@ -108,6 +108,12 @@ function onOpacityCommit(key: 'capsuleOpacity' | 'cardOpacity', values?: number[
 }
 
 const activeTab = ref(props.initialTab || 'account')
+watch(
+  () => props.initialTab,
+  (next) => {
+    if (next) activeTab.value = next
+  }
+)
 const showRail = computed(() => props.settings.skin === 'dingtalk')
 const exporting = ref(false)
 const exportMsg = ref('')
@@ -570,9 +576,9 @@ onUnmounted(() => {
                 class="flex items-center justify-between rounded-lg bg-contrast/[0.03] px-2.5 py-2"
               >
                 <div class="pr-2">
-                  <div class="text-xs font-medium text-foreground">写回云端学习进度</div>
+                  <div class="text-xs font-medium text-foreground">自动同步到云端</div>
                   <div class="text-[10.5px] text-muted-foreground">
-                    开启后标记认识、计划与时长会同步写回账号；关闭则仅读取并存本机
+                    开启后背词进度、计划、时长与今日完成自动写回账号；关闭则仅存本机、不改动云端
                   </div>
                 </div>
                 <Switch
@@ -591,7 +597,7 @@ onUnmounted(() => {
                   @click="emit('sync')"
                 >
                   <RefreshCw class="h-3.5 w-3.5" :class="syncing ? 'animate-spin' : ''" />
-                  {{ syncing ? '同步中…' : '立即同步' }}
+                  {{ syncing ? '拉取中…' : '从云端拉取最新' }}
                 </Button>
                 <Button variant="destructive" size="sm" data-act="logout" @click="emit('logout')">
                   <LogOut class="h-3.5 w-3.5" />

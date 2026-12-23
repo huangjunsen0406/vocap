@@ -209,7 +209,7 @@ onUnmounted(() => {
       </div>
       <p class="pt-2 text-[10px] text-muted-foreground">
         点击右侧按键框后直接按键盘即可录制（支持组合 {{ isMac ? '⌥ Option' : 'Alt' }} + 按键，按 Esc
-        取消）。四选一模式下数字键 1–4 始终对应选项 1–4。
+        取消）。选义模式下数字键 1–4 始终对应选项 1–4。
       </p>
     </div>
   </Card>

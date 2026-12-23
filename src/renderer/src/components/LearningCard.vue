@@ -45,6 +45,7 @@ import SpellPanel from './SpellPanel.vue'
 const props = defineProps<{
   skin: Skin
   word: WordItem | null
+  bookWords?: WordItem[]
   detail: WordDetail | null
   detailLoading?: boolean
   loggedIn: boolean
@@ -404,7 +405,7 @@ const stackMarkHints = computed(() =>
         <TabsList class="grid w-full grid-cols-4">
           <TabsTrigger value="browse" data-mode="browse">浏览</TabsTrigger>
           <TabsTrigger value="recall" data-mode="recall">回忆</TabsTrigger>
-          <TabsTrigger value="quiz" data-mode="quiz">四选一</TabsTrigger>
+          <TabsTrigger value="quiz" data-mode="quiz">选义</TabsTrigger>
           <TabsTrigger value="spell" data-mode="spell">拼写</TabsTrigger>
         </TabsList>
       </Tabs>
@@ -430,6 +431,7 @@ const stackMarkHints = computed(() =>
     <WordDetailTabs
       v-else-if="word"
       :word="word"
+      :book-words="bookWords"
       :detail="detail"
       :detail-loading="detailLoading"
       :mode="mode"
@@ -538,9 +540,11 @@ const stackMarkHints = computed(() =>
         >
           <span class="flex items-center gap-0.5 leading-tight">
             <span>熟</span>
-            <kbd v-if="keyHint('known')" class="font-mono text-[9px] opacity-60">{{
-              keyHint('known')
-            }}</kbd>
+            <kbd
+              v-if="mode !== 'quiz' && keyHint('known')"
+              class="font-mono text-[9px] opacity-60"
+              >{{ keyHint('known') }}</kbd
+            >
           </span>
           <span
             v-if="fsrsPreview"
@@ -561,9 +565,11 @@ const stackMarkHints = computed(() =>
         >
           <span class="flex items-center gap-0.5 leading-tight">
             <span>认识</span>
-            <kbd v-if="keyHint('familiar')" class="font-mono text-[9px] opacity-60">{{
-              keyHint('familiar')
-            }}</kbd>
+            <kbd
+              v-if="mode !== 'quiz' && keyHint('familiar')"
+              class="font-mono text-[9px] opacity-60"
+              >{{ keyHint('familiar') }}</kbd
+            >
           </span>
           <span
             v-if="fsrsPreview"
@@ -584,9 +590,11 @@ const stackMarkHints = computed(() =>
         >
           <span class="flex items-center gap-0.5 leading-tight">
             <span>模糊</span>
-            <kbd v-if="keyHint('fuzzy')" class="font-mono text-[9px] opacity-60">{{
-              keyHint('fuzzy')
-            }}</kbd>
+            <kbd
+              v-if="mode !== 'quiz' && keyHint('fuzzy')"
+              class="font-mono text-[9px] opacity-60"
+              >{{ keyHint('fuzzy') }}</kbd
+            >
           </span>
           <span
             v-if="fsrsPreview"
@@ -607,9 +615,11 @@ const stackMarkHints = computed(() =>
         >
           <span class="flex items-center gap-0.5 leading-tight">
             <span>不认识</span>
-            <kbd v-if="keyHint('unknown')" class="font-mono text-[9px] opacity-60">{{
-              keyHint('unknown')
-            }}</kbd>
+            <kbd
+              v-if="mode !== 'quiz' && keyHint('unknown')"
+              class="font-mono text-[9px] opacity-60"
+              >{{ keyHint('unknown') }}</kbd
+            >
           </span>
           <span
             v-if="fsrsPreview"
